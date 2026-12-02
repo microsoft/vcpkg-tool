@@ -45,6 +45,30 @@ TEST_CASE ("captures-output", "[system.process]")
     REQUIRE(run.output == expected);
 }
 
+TEST_CASE ("captures-output-after-large-stdin", "[system.process]")
+{
+    // Child reads all stdin until EOF before writing anything to stdout.
+    auto test_program = Path(get_exe_path_of_current_process().parent_path()) / "reads-stdin";
+    auto cmd = Command{test_program};
+    static constexpr std::size_t minimum_size = 1'000'000; // to exceed OS pipe buffer size
+    constexpr StringLiteral example = "example";
+    constexpr auto examples = (minimum_size / example.size()) + 1;
+    RedirectedProcessLaunchSettings settings;
+    settings.stdin_content.reserve(examples * example.size());
+    for (std::size_t idx = 0; idx < examples; ++idx)
+    {
+        settings.stdin_content.append(example.data(), example.size());
+    }
+
+    auto run = cmd_execute_and_capture_output(cmd, settings).value_or_exit(VCPKG_LINE_INFO);
+    REQUIRE(run.exit_code == 0);
+#if defined(_WIN32)
+    REQUIRE(run.output == "success\r\n");
+#else
+    REQUIRE(run.output == "success\n");
+#endif
+}
+
 TEST_CASE ("closes-exit-minus-one cmd_execute", "[system.process]")
 {
     auto test_program = Path(get_exe_path_of_current_process().parent_path()) / "closes-exit-minus-one";
