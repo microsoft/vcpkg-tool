@@ -284,23 +284,26 @@ namespace vcpkg
             return false;
         }
 
-        StringView read_tree_args[] = {StringLiteral{"read-tree"}, StringLiteral{"--"}, treeish};
+        // Disable sparse-checkout so read-tree --reset -u always materializes the full tree even if the
+        // repository has core.sparseCheckout enabled, without needing --no-sparse-checkout (Git 2.34+).
+        StringView read_tree_args[] = {StringLiteral{"--work-tree"},
+                                       git_tree_temp,
+                                       StringLiteral{"-c"},
+                                       StringLiteral{"core.sparseCheckout=false"},
+                                       StringLiteral{"read-tree"},
+                                       StringLiteral{"--reset"},
+                                       StringLiteral{"-u"},
+                                       StringLiteral{"--"},
+                                       treeish};
         auto read_tree_cmd = make_git_command(git_exe, locator, read_tree_args);
-        if (run_cmd_git_with_index(context, read_tree_cmd, git_tree_index).has_value())
+        bool succeeded = run_cmd_git_with_index(context, read_tree_cmd, git_tree_index).has_value();
+        fs.remove(git_tree_index, IgnoreErrors{});
+        if (succeeded)
         {
-            // No --ignore-skip-worktree-bits because that was added in recent-ish git versions
-            auto prefix_arg = fmt::format("--prefix={}/", git_tree_temp);
-            StringView checkout_index_args[] = {StringLiteral{"--work-tree"},
-                                                git_tree_temp,
-                                                StringLiteral{"checkout-index"},
-                                                StringLiteral{"-af"},
-                                                prefix_arg};
-            auto checkout_index_cmd = make_git_command(git_exe, locator, checkout_index_args);
-            bool succeeded = run_cmd_git_with_index(context, checkout_index_cmd, git_tree_index).has_value();
-            fs.remove(git_tree_index, IgnoreErrors{});
-            return succeeded && fs.rename_or_delete(context, git_tree_temp, destination).has_value();
+            return fs.rename_or_delete(context, git_tree_temp, destination).has_value();
         }
 
+        fs.remove_all(git_tree_temp, IgnoreErrors{});
         if (is_shallow_clone(null_diagnostic_context, git_exe, locator).value_or(false))
         {
             context.report(DiagnosticLine{DiagKind::Note, locator.path, msg::format(msgShallowRepositoryDetected)});
