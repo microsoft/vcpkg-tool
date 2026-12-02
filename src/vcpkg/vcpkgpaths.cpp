@@ -971,6 +971,35 @@ namespace vcpkg
             .append(msgWhileCheckingOutPortTreeIsh, msg::package_name = port_name, msg::git_tree_sha = git_tree);
     }
 
+    void VcpkgPaths::git_checkout_ports(View<GitLSTreeEntry> port_trees, const Path& dot_git_dir) const
+    {
+        if (port_trees.size() < 2)
+        {
+            return;
+        }
+
+        const auto* git_path = get_tool_path(null_diagnostic_context, Tools::GIT);
+        if (!git_path)
+        {
+            return;
+        }
+
+        const auto base = this->versions_output();
+        std::vector<GitTreeExtraction> extractions;
+        extractions.reserve(port_trees.size());
+        for (const auto& entry : port_trees)
+        {
+            extractions.push_back(GitTreeExtraction{base / entry.file_name / entry.git_tree_sha, entry.git_tree_sha});
+        }
+
+        (void)vcpkg::git_extract_trees(null_diagnostic_context,
+                                       get_filesystem(),
+                                       *git_path,
+                                       GitRepoLocator{GitRepoLocatorKind::DotGitDir, dot_git_dir},
+                                       base,
+                                       extractions);
+    }
+
     ExpectedL<std::string> VcpkgPaths::git_show(StringView treeish, const Path& dot_git_dir) const
     {
         SinkBufferedDiagnosticContext bdc{out_sink};
@@ -1215,6 +1244,35 @@ namespace vcpkg
         }
 
         return std::move(maybe_extraction).error();
+    }
+
+    void VcpkgPaths::git_extract_trees_from_remote_registry(View<std::string> trees) const
+    {
+        if (trees.size() < 2)
+        {
+            return;
+        }
+
+        const auto* git_path = get_tool_path(null_diagnostic_context, Tools::GIT);
+        if (!git_path)
+        {
+            return;
+        }
+
+        const auto& base = m_pimpl->m_registries_git_trees;
+        std::vector<GitTreeExtraction> extractions;
+        extractions.reserve(trees.size());
+        for (const auto& tree : trees)
+        {
+            extractions.push_back(GitTreeExtraction{base / tree, tree});
+        }
+
+        (void)vcpkg::git_extract_trees(null_diagnostic_context,
+                                       get_filesystem(),
+                                       *git_path,
+                                       GitRepoLocator{GitRepoLocatorKind::DotGitDir, m_pimpl->m_registries_dot_git_dir},
+                                       base,
+                                       extractions);
     }
 
     const ManifestAndPath* VcpkgPaths::get_manifest() const { return m_pimpl->m_manifest_doc.get(); }

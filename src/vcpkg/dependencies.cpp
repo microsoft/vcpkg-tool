@@ -1476,6 +1476,7 @@ namespace vcpkg
             void require_port_defaults(PackageNode& ref, const std::string& origin);
 
             void resolve_stack(const ConstraintFrame& frame);
+            void prefetch_frame(const ConstraintFrame& frame);
             const CMakeVars::CMakeVars& batch_load_vars(const ConstraintFrame& frame);
 
             const PackageNode* find_package(const PackageSpec& spec) const;
@@ -1526,8 +1527,68 @@ namespace vcpkg
             return *vars;
         }
 
+        void VersionedPackageGraph::prefetch_frame(const ConstraintFrame& frame)
+        {
+            std::vector<VersionSpec> to_prefetch;
+            auto collect_deps = [&](const ConstraintFrame& f, bool load_vars_if_needed) {
+                for (auto&& dep : f.deps)
+                {
+                    if (!dep.platform.is_empty())
+                    {
+                        if (load_vars_if_needed)
+                        {
+                            if (!dep.platform.evaluate(batch_load_vars(f))) continue;
+                        }
+                        else
+                        {
+                            const auto* vars = m_var_provider.get_dep_info_vars(f.spec);
+                            if (!vars || !dep.platform.evaluate(*vars)) continue;
+                        }
+                    }
+
+                    if (Util::Maps::contains(m_failed_nodes, dep.name)) continue;
+                    if (m_o_provider.get_control_file(dep.name)) continue;
+
+                    PackageSpec dep_spec(dep.name, dep.host ? m_host_triplet : f.spec.triplet());
+                    const auto over_it = m_overrides.find(dep.name);
+                    const bool is_overridden = over_it != m_overrides.end();
+                    if (m_graph.find(dep_spec) == m_graph.end())
+                    {
+                        if (is_overridden)
+                        {
+                            to_prefetch.push_back(VersionSpec{dep.name, over_it->second});
+                        }
+                        else if (auto maybe_ver = m_base_provider.get_baseline_version(dep.name))
+                        {
+                            to_prefetch.push_back(VersionSpec{dep.name, std::move(*maybe_ver.get())});
+                        }
+                    }
+
+                    if (!is_overridden)
+                    {
+                        if (auto maybe_dep_ver = dep.constraint.try_get_minimum_version())
+                        {
+                            to_prefetch.push_back(VersionSpec{dep.name, std::move(*maybe_dep_ver.get())});
+                        }
+                    }
+                }
+            };
+
+            collect_deps(frame, true);
+            for (const auto& s : m_resolve_stack)
+            {
+                collect_deps(s, false);
+            }
+
+            if (to_prefetch.size() >= 2)
+            {
+                m_ver_provider.prefetch_ports(to_prefetch);
+            }
+        }
+
         void VersionedPackageGraph::resolve_stack(const ConstraintFrame& frame)
         {
+            prefetch_frame(frame);
             for (auto&& dep : frame.deps)
             {
                 // duplicate is_empty check avoids possibly needless batch_load_vars call

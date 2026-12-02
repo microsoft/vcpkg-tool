@@ -86,6 +86,9 @@ namespace vcpkg
         // Otherwise, the Optional is disengaged.
         virtual ExpectedL<Optional<Version>> get_baseline_version(StringView port_name) const = 0;
 
+        // Best-effort hint to batch-extract multiple port versions ahead of individual try_load_port calls.
+        virtual void prefetch_ports(View<VersionSpec>) const { }
+
         virtual ~RegistryImplementation() = default;
     };
 
@@ -127,6 +130,8 @@ namespace vcpkg
         std::vector<const RegistryImplementation*> registries_for_port(StringView name) const;
 
         ExpectedL<Optional<Version>> baseline_for_port(StringView port_name) const;
+
+        void prefetch_ports(View<VersionSpec> ports) const;
 
         View<Registry> registries() const { return registries_; }
 

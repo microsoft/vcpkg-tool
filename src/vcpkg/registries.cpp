@@ -108,6 +108,8 @@ namespace
 
         ExpectedL<Optional<Version>> get_baseline_version(StringView) const override;
 
+        void prefetch_ports(View<VersionSpec> ports) const override;
+
     private:
         friend GitRegistryEntry;
 
@@ -334,6 +336,8 @@ namespace
         ExpectedL<bool> try_append_all_port_names_no_network(std::vector<std::string>& port_names) const override;
 
         ExpectedL<Optional<Version>> get_baseline_version(StringView port_name) const override;
+
+        void prefetch_ports(View<VersionSpec> ports) const override;
 
         ~BuiltinGitRegistry() = default;
 
@@ -629,6 +633,43 @@ namespace
                                         port_name);
     }
 
+    void BuiltinGitRegistry::prefetch_ports(View<VersionSpec> ports) const
+    {
+        if (ports.size() < 2)
+        {
+            return;
+        }
+
+        auto maybe_dot_git = m_paths.versions_dot_git_dir();
+        const auto* dot_git = maybe_dot_git.get();
+        if (!dot_git)
+        {
+            return;
+        }
+
+        const auto& fs = m_paths.get_filesystem();
+        std::vector<GitLSTreeEntry> port_trees;
+        port_trees.reserve(ports.size());
+        for (const auto& spec : ports)
+        {
+            auto maybe_entries = load_git_versions_file(fs, m_paths.builtin_registry_versions, spec.port_name).entries;
+            auto* opt_entries = maybe_entries.get();
+            if (!opt_entries) continue;
+            auto* entries = opt_entries->get();
+            if (!entries) continue;
+
+            auto it = std::find_if(entries->begin(), entries->end(), [&](const GitVersionDbEntry& entry) noexcept {
+                return entry.version.version == spec.version;
+            });
+            if (it != entries->end())
+            {
+                port_trees.emplace_back(std::string(spec.port_name), std::move(it->git_tree));
+            }
+        }
+
+        m_paths.git_checkout_ports(port_trees, *dot_git);
+    }
+
     ExpectedL<Unit> BuiltinGitRegistry::append_all_port_names(std::vector<std::string>& out) const
     {
         const auto& fs = m_paths.get_filesystem();
@@ -837,6 +878,43 @@ namespace
         }
 
         return std::move(maybe_versions_path).error();
+    }
+
+    void GitRegistry::prefetch_ports(View<VersionSpec> ports) const
+    {
+        if (ports.size() < 2)
+        {
+            return;
+        }
+
+        auto maybe_versions_path = get_stale_versions_tree_path();
+        const auto* versions_path = maybe_versions_path.get();
+        if (!versions_path)
+        {
+            return;
+        }
+
+        const auto& fs = m_paths.get_filesystem();
+        std::vector<std::string> trees;
+        trees.reserve(ports.size());
+        for (const auto& spec : ports)
+        {
+            auto maybe_entries = load_git_versions_file(fs, versions_path->p, spec.port_name).entries;
+            auto* opt_entries = maybe_entries.get();
+            if (!opt_entries) continue;
+            auto* entries = opt_entries->get();
+            if (!entries) continue;
+
+            auto it = std::find_if(entries->begin(), entries->end(), [&](const GitVersionDbEntry& entry) noexcept {
+                return entry.version.version == spec.version;
+            });
+            if (it != entries->end())
+            {
+                trees.push_back(std::move(it->git_tree));
+            }
+        }
+
+        m_paths.git_extract_trees_from_remote_registry(trees);
     }
 
     ExpectedL<bool> GitRegistry::try_append_all_port_names_no_network(std::vector<std::string>&) const
@@ -1236,6 +1314,28 @@ namespace vcpkg
         auto impl = registry_for_port(port_name);
         if (!impl) return msg::format_error(msgNoRegistryForPort, msg::package_name = port_name);
         return impl->get_baseline_version(port_name);
+    }
+
+    void RegistrySet::prefetch_ports(View<VersionSpec> ports) const
+    {
+        if (ports.size() < 2)
+        {
+            return;
+        }
+
+        std::map<const RegistryImplementation*, std::vector<VersionSpec>> by_registry;
+        for (const auto& spec : ports)
+        {
+            if (const auto* impl = registry_for_port(spec.port_name))
+            {
+                by_registry[impl].push_back(spec);
+            }
+        }
+
+        for (const auto& entry : by_registry)
+        {
+            entry.first->prefetch_ports(entry.second);
+        }
     }
 
     bool RegistrySet::is_default_builtin_registry() const

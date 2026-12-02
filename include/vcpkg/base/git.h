@@ -86,12 +86,25 @@ namespace vcpkg
                                                       GitRepoLocator locator,
                                                       StringView treeish);
 
+    struct GitTreeExtraction
+    {
+        Path destination;
+        std::string git_tree_sha;
+    };
+
     bool git_extract_tree(DiagnosticContext& context,
                           const Filesystem& fs,
                           const Path& git_exe,
                           GitRepoLocator locator,
                           const Path& destination,
                           StringView treeish);
+
+    bool git_extract_trees(DiagnosticContext& context,
+                           const Filesystem& fs,
+                           const Path& git_exe,
+                           GitRepoLocator locator,
+                           const Path& temp_parent,
+                           View<GitTreeExtraction> trees);
 
     Optional<std::string> git_merge_base(DiagnosticContext& context,
                                          const Path& git_exe,
