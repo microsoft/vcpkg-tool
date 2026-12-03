@@ -50,7 +50,7 @@ TEST_CASE ("captures-output-after-large-stdin", "[system.process]")
     // Child reads all stdin until EOF before writing anything to stdout.
     auto test_program = Path(get_exe_path_of_current_process().parent_path()) / "reads-stdin";
     auto cmd = Command{test_program};
-    static constexpr std::size_t minimum_size = 1'000'000; // to exceed OS pipe buffer size
+    constexpr std::size_t minimum_size = 1'000'000; // to exceed OS pipe buffer size
     constexpr StringLiteral example = "example";
     constexpr auto examples = (minimum_size / example.size()) + 1;
     RedirectedProcessLaunchSettings settings;
