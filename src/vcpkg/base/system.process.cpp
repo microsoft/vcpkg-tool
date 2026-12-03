@@ -1096,7 +1096,13 @@ namespace
             }
 
             SECURITY_ATTRIBUTES openSa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-            write_pipe = CreateFileW(pipe_name.c_str(), FILE_WRITE_DATA | SYNCHRONIZE, 0, &openSa, OPEN_EXISTING, 0, 0);
+            write_pipe = CreateFileW(pipe_name.c_str(),
+                                     FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                                     0,
+                                     &openSa,
+                                     OPEN_EXISTING,
+                                     0,
+                                     0);
             if (write_pipe == INVALID_HANDLE_VALUE)
             {
                 context.report_system_error("CreateFileW stdout", GetLastError());

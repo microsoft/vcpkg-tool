@@ -69,6 +69,20 @@ TEST_CASE ("captures-output-after-large-stdin", "[system.process]")
 #endif
 }
 
+TEST_CASE ("child-can-query-and-set-output-pipe-state", "[system.process]")
+{
+    auto test_program = Path(get_exe_path_of_current_process().parent_path()) / "reads-stdin";
+    auto cmd = Command{test_program}.string_arg("--check-pipe-state");
+    RedirectedProcessLaunchSettings settings;
+    auto run = cmd_execute_and_capture_output(cmd, settings).value_or_exit(VCPKG_LINE_INFO);
+    REQUIRE(run.exit_code == 0);
+#if defined(_WIN32)
+    REQUIRE(run.output == "success\r\n");
+#else
+    REQUIRE(run.output == "success\n");
+#endif
+}
+
 TEST_CASE ("closes-exit-minus-one cmd_execute", "[system.process]")
 {
     auto test_program = Path(get_exe_path_of_current_process().parent_path()) / "closes-exit-minus-one";
