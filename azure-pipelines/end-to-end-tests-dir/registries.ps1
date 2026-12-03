@@ -555,3 +555,167 @@ finally
 {
     Pop-Location
 }
+
+# test historical multi-file tree extraction from a --filter=tree:0 partial clone
+Write-Trace "test historical multi-file tree extraction from a --filter=tree:0 clone"
+Refresh-TestRoot
+New-Item -ItemType Directory -Force $env:X_VCPKG_REGISTRIES_CACHE | Out-Null
+$tree0Upstream = "$TestingRoot/tree0-registry-upstream"
+$tree0Clone = "$TestingRoot/tree0-registry-clone"
+$tree0ManifestDir = "$TestingRoot/tree0-manifest"
+
+New-Item -Path $tree0Upstream -ItemType Directory | Out-Null
+$tree0Upstream = (Get-Item $tree0Upstream).FullName
+
+$extraFileCount = 12
+$expectedFiles = @{}
+
+Push-Location $tree0Upstream
+try
+{
+    $CurrentTest = 'git init tree0 upstream'
+    git @gitConfigOptions init .
+    Throw-IfFailed
+    git config uploadpack.allowFilter true
+    Throw-IfFailed
+    git config uploadpack.allowAnySHA1InWant true
+    Throw-IfFailed
+
+    # Commit 1: historical multi-file port (v1.0.0)
+    New-Item -Path './ports/tree0-test-port/nested' -ItemType Directory | Out-Null
+    $v1Manifest = '{"name":"tree0-test-port","version":"1.0.0"}'
+    $v1Portfile = "# historical portfile v1.0.0`nset(VCPKG_POLICY_EMPTY_PACKAGE enabled)`n"
+    Set-Content -LiteralPath './ports/tree0-test-port/vcpkg.json' -Value $v1Manifest -Encoding Ascii -NoNewline
+    Set-Content -LiteralPath './ports/tree0-test-port/portfile.cmake' -Value $v1Portfile -Encoding Ascii -NoNewline
+    $expectedFiles['vcpkg.json'] = $v1Manifest
+    $expectedFiles['portfile.cmake'] = $v1Portfile
+
+    for ($i = 1; $i -le $extraFileCount; $i++) {
+        $rel = "file-$i.txt"
+        $content = "historical content $i"
+        Set-Content -LiteralPath "./ports/tree0-test-port/$rel" -Value $content -Encoding Ascii -NoNewline
+        $expectedFiles[$rel] = $content
+    }
+    $nestedContent = "historical nested content"
+    Set-Content -LiteralPath './ports/tree0-test-port/nested/subfile.txt' -Value $nestedContent -Encoding Ascii -NoNewline
+    $expectedFiles['nested/subfile.txt'] = $nestedContent
+
+    $CurrentTest = 'git commit tree0 v1'
+    git @gitConfigOptions add -A
+    Throw-IfFailed
+    git @gitConfigOptions commit -m 'add tree0-test-port 1.0.0'
+    Throw-IfFailed
+
+    $v1GitTree = (git rev-parse 'HEAD:ports/tree0-test-port').Trim()
+    Throw-IfFailed
+
+    # Commit 2: update all port files (v2.0.0) and record both versions in the versions database
+    $v2Manifest = '{"name":"tree0-test-port","version":"2.0.0"}'
+    Set-Content -LiteralPath './ports/tree0-test-port/vcpkg.json' -Value $v2Manifest -Encoding Ascii -NoNewline
+    Set-Content -LiteralPath './ports/tree0-test-port/portfile.cmake' -Value "# updated portfile v2.0.0`nset(VCPKG_POLICY_EMPTY_PACKAGE enabled)`n" -Encoding Ascii -NoNewline
+    for ($i = 1; $i -le $extraFileCount; $i++) {
+        Set-Content -LiteralPath "./ports/tree0-test-port/file-$i.txt" -Value "updated content $i" -Encoding Ascii -NoNewline
+    }
+    Set-Content -LiteralPath './ports/tree0-test-port/nested/subfile.txt' -Value "updated nested content" -Encoding Ascii -NoNewline
+
+    $CurrentTest = 'git commit tree0 v2'
+    git @gitConfigOptions add -A
+    Throw-IfFailed
+    git @gitConfigOptions commit -m 'update tree0-test-port to 2.0.0'
+    Throw-IfFailed
+
+    $v2GitTree = (git rev-parse 'HEAD:ports/tree0-test-port').Trim()
+    Throw-IfFailed
+
+    New-Item -Path './versions/t-' -ItemType Directory | Out-Null
+    $versionsJson = @{
+        "versions" = @(
+            @{
+                "version" = "2.0.0";
+                "git-tree" = $v2GitTree
+            },
+            @{
+                "version" = "1.0.0";
+                "git-tree" = $v1GitTree
+            }
+        )
+    }
+    $baselineJson = @{
+        "default" = @{
+            "tree0-test-port" = @{
+                "baseline" = "2.0.0"
+            }
+        }
+    }
+    Set-Content -LiteralPath './versions/t-/tree0-test-port.json' -Value (ConvertTo-Json -Depth 5 -InputObject $versionsJson) -Encoding Ascii
+    Set-Content -LiteralPath './versions/baseline.json' -Value (ConvertTo-Json -Depth 5 -InputObject $baselineJson) -Encoding Ascii
+
+    $CurrentTest = 'git commit tree0 versions'
+    git @gitConfigOptions add -A
+    Throw-IfFailed
+    git @gitConfigOptions commit --amend --no-edit
+    Throw-IfFailed
+
+    $tree0BaselineCommit = (git rev-parse HEAD).Trim()
+    Throw-IfFailed
+}
+finally
+{
+    Pop-Location
+}
+
+$CurrentTest = 'git clone --no-local --filter=tree:0'
+git @gitConfigOptions clone --no-local --filter=tree:0 $tree0Upstream $tree0Clone
+Throw-IfFailed
+
+$packDir = Join-Path $tree0Clone '.git/objects/pack'
+$promisorBefore = (Get-ChildItem -LiteralPath $packDir -Filter '*.promisor').Count
+if ($promisorBefore -lt 1) {
+    throw "Expected at least one promisor packfile in --filter=tree:0 clone, got $promisorBefore"
+}
+
+# Request historical 1.0.0 via override against the HEAD baseline so baseline.json is already local
+# and only the historical multi-file port tree requires promisor fetches.
+New-Item -Path $tree0ManifestDir -ItemType Directory | Out-Null
+$tree0Manifest = @{
+    "name" = "tree0-consumer";
+    "version" = "1.0.0";
+    "builtin-baseline" = $tree0BaselineCommit;
+    "dependencies" = @("tree0-test-port");
+    "overrides" = @(
+        @{
+            "name" = "tree0-test-port";
+            "version" = "1.0.0"
+        }
+    )
+}
+Set-Content -LiteralPath "$tree0ManifestDir/vcpkg.json" -Value (ConvertTo-Json -Depth 5 -InputObject $tree0Manifest) -Encoding Ascii
+
+Run-Vcpkg install @commonArgs --dry-run `
+    "--x-builtin-ports-root=$tree0Clone/ports" `
+    "--x-builtin-registry-versions-dir=$tree0Clone/versions" `
+    "--x-manifest-root=$tree0ManifestDir"
+Throw-IfFailed
+
+$promisorAfter = (Get-ChildItem -LiteralPath $packDir -Filter '*.promisor').Count
+$promisorDelta = $promisorAfter - $promisorBefore
+Write-Host "Promisor packfiles before=$promisorBefore after=$promisorAfter delta=$promisorDelta (expected files=$($expectedFiles.Count))"
+if ($promisorDelta -lt 1) {
+    throw "Expected promisor fetch(es) for historical tree extraction, but promisor packfile count did not increase (before=$promisorBefore, after=$promisorAfter)"
+}
+# Batched read-tree --reset -u performs O(1) promisor fetches (typically 2: trees + blobs),
+# whereas per-blob checkout-index performs 1 + N fetches (16 for 15 files).
+if ($promisorDelta -gt 4) {
+    throw "Promisor fetches grew with file count: delta=$promisorDelta for $($expectedFiles.Count) files"
+}
+
+$extractedTreeDir = Join-Path $buildtreesRoot "versioning_/versions/tree0-test-port/$v1GitTree"
+foreach ($entry in $expectedFiles.GetEnumerator()) {
+    $extractedFile = Join-Path $extractedTreeDir $entry.Key
+    Require-FileExists $extractedFile
+    $actual = Get-Content -LiteralPath $extractedFile -Raw
+    if ($actual -ne $entry.Value) {
+        throw "Extracted file '$($entry.Key)' mismatch.`nExpected: $($entry.Value)`nActual: $actual"
+    }
+}
+
