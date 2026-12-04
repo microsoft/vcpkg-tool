@@ -40,6 +40,7 @@ extern char** environ;
 #endif
 
 #if defined(_WIN32)
+#include <Ntsecapi.h>
 #include <Psapi.h>
 #include <TlHelp32.h>
 #include <sddl.h>
@@ -1054,6 +1055,27 @@ namespace
         SddlSecurityDescriptor& operator=(const SddlSecurityDescriptor&) = delete;
     };
 
+    Optional<std::wstring> create_random_pipe_name(DiagnosticContext& context,
+                                                   StringLiteral direction,
+                                                   std::int32_t debug_id)
+    {
+        unsigned int random[4]{};
+        if (!RtlGenRandom(random, sizeof(random)))
+        {
+            context.report_system_error("RtlGenRandom", ERROR_FUNCTION_FAILED);
+            return nullopt;
+        }
+
+        return Strings::to_utf16(fmt::format(R"(\\.\pipe\local\vcpkg-{}-{:08x}{:08x}{:08x}{:08x}-{}-{})",
+                                             direction,
+                                             random[0],
+                                             random[1],
+                                             random[2],
+                                             random[3],
+                                             GetCurrentProcessId(),
+                                             debug_id));
+    }
+
     // An input pipe to capture stdout/stderr from a child process
     struct OverlappedInputPipe
     {
@@ -1077,11 +1099,13 @@ namespace
             // DACL: Allow; FILE_READ + FILE_WRITE;;;OWNER_RIGHTS
             static SddlSecurityDescriptor creator_owner_sd(L"D:(A;;FRFW;;;OW)");
             SECURITY_ATTRIBUTES namedPipeSa{sizeof(SECURITY_ATTRIBUTES), creator_owner_sd.sd, FALSE};
-            std::wstring pipe_name{Strings::to_utf16(
-                fmt::format(R"(\\.\pipe\local\vcpkg-from-stdout-A8B4F218-4DB1-4A3E-8E5B-C41F1633F627-{}-{})",
-                            GetCurrentProcessId(),
-                            debug_id))};
-            read_pipe = CreateNamedPipeW(pipe_name.c_str(),
+            auto pipe_name = create_random_pipe_name(context, "from-stdout", debug_id);
+            if (!pipe_name)
+            {
+                return false;
+            }
+
+            read_pipe = CreateNamedPipeW(pipe_name.get()->c_str(),
                                          PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
                                          PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
                                          1,     // nMaxInstances
@@ -1096,7 +1120,7 @@ namespace
             }
 
             SECURITY_ATTRIBUTES openSa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-            write_pipe = CreateFileW(pipe_name.c_str(),
+            write_pipe = CreateFileW(pipe_name.get()->c_str(),
                                      FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
                                      0,
                                      &openSa,
@@ -1136,11 +1160,13 @@ namespace
             // DACL: Allow; FILE_READ;;;OWNER_RIGHTS
             static SddlSecurityDescriptor creator_owner_sd(L"D:(A;;FR;;;OW)");
             SECURITY_ATTRIBUTES namedPipeSa{sizeof(SECURITY_ATTRIBUTES), creator_owner_sd.sd, FALSE};
-            std::wstring pipe_name{Strings::to_utf16(
-                fmt::format(R"(\\.\pipe\local\vcpkg-to-stdin-A8B4F218-4DB1-4A3E-8E5B-C41F1633F627-{}-{})",
-                            GetCurrentProcessId(),
-                            debug_id))};
-            write_pipe = CreateNamedPipeW(pipe_name.c_str(),
+            auto pipe_name = create_random_pipe_name(context, "to-stdin", debug_id);
+            if (!pipe_name)
+            {
+                return false;
+            }
+
+            write_pipe = CreateNamedPipeW(pipe_name.get()->c_str(),
                                           PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
                                           PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
                                           1,     // nMaxInstances
@@ -1155,7 +1181,7 @@ namespace
             }
 
             SECURITY_ATTRIBUTES openSa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-            read_pipe = CreateFileW(pipe_name.c_str(), FILE_GENERIC_READ, 0, &openSa, OPEN_EXISTING, 0, 0);
+            read_pipe = CreateFileW(pipe_name.get()->c_str(), FILE_GENERIC_READ, 0, &openSa, OPEN_EXISTING, 0, 0);
             if (read_pipe == INVALID_HANDLE_VALUE)
             {
                 context.report_system_error("CreateFileW stdin", GetLastError());
