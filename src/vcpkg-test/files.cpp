@@ -685,9 +685,11 @@ TEST_CASE ("remove all", "[files]")
 
     create_directory_tree(urbg, fs, temp_dir);
 
+    auto remove_path = temp_dir;
+    remove_path.make_generic();
     std::error_code ec;
     Path fp;
-    fs.remove_all(temp_dir, ec, fp);
+    fs.remove_all(remove_path, ec, fp);
     CHECK_EC_ON_FILE(fp, ec);
 
     REQUIRE_FALSE(fs.exists(temp_dir, ec));

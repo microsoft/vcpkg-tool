@@ -464,6 +464,7 @@ namespace
     {
         std::wstring wide_path;
         const auto& native_base = base.native();
+        auto wide_native_base = Strings::to_utf16(native_base);
         // Attempt to handle paths that are too long in recursive delete by prefixing absolute ones with
         // backslash backslash question backslash
         // See https://docs.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation
@@ -475,10 +476,11 @@ namespace
         if (has_drive_letter_prefix(native_base.data(), native_base.data() + native_base.size()))
         {
             wide_path = L"\\\\?\\";
+            std::replace(wide_native_base.begin(), wide_native_base.end(), L'/', L'\\');
         }
 #endif
 
-        wide_path.append(Strings::to_utf16(native_base));
+        wide_path.append(wide_native_base);
 
         stdfs::directory_entry entry(wide_path, ec);
         translate_not_found_to_success(ec);
