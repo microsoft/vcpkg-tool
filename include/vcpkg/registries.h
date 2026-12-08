@@ -187,6 +187,12 @@ namespace vcpkg
 
     ExpectedL<std::map<std::string, Version, std::less<>>> get_builtin_baseline(const VcpkgPaths& paths);
 
+    // runs `git fetch {repo} {reference}`, records a local tracking ref, and returns the hash of that ref.
+    // Use {reference} of "HEAD" for the default branch.
+    ExpectedL<std::string> git_fetch_from_remote_registry(const VcpkgPaths& paths,
+                                                          StringView repo,
+                                                          StringView reference);
+
     // Returns the effective match length of the package pattern `pattern` against `name`.
     // No match is 0, exact match is SIZE_MAX, wildcard match is the length of the pattern.
     // Note that the * is included in the match size to distinguish from 0 == no match.

@@ -99,6 +99,9 @@ namespace vcpkg
             lock_taking_context = &wdc;
         }
 
+        // Serialize access to the installed tree (status/updates database and installed files), and
+        // any additional roots such as `buildtrees` and `packages` for `InstallAndBuildDatabaseLock`,
+        // so concurrent vcpkg instances do not corrupt the status database or clobber in-progress builds.
         take_lock(
             *lock_taking_context, m_locks, fs, installed.vcpkg_running_lock(), really_wait_for_lock, allow_errors);
         for (auto&& lock_file : extra_lock_files)

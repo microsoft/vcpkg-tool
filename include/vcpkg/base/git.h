@@ -110,6 +110,11 @@ namespace vcpkg
                                                       GitRepoLocator locator,
                                                       StringView treeish);
 
+    Optional<std::vector<GitLSTreeEntry>> get_git_directory_trees(DiagnosticContext& context,
+                                                                  const Filesystem& fs,
+                                                                  const Path& git_exe,
+                                                                  const Path& directory_trees_root);
+
     struct GitTreeExtraction
     {
         Path destination;
@@ -129,6 +134,23 @@ namespace vcpkg
                            GitRepoLocator locator,
                            const Path& temp_parent,
                            View<GitTreeExtraction> trees);
+
+    ExpectedL<Path> git_checkout_port(const Filesystem& fs,
+                                      const Path& git_exe,
+                                      GitRepoLocator locator,
+                                      const Path& versions_output,
+                                      StringView port_name,
+                                      StringView git_tree);
+
+    Optional<std::string> git_show(DiagnosticContext& context,
+                                   const Path& git_exe,
+                                   GitRepoLocator locator,
+                                   StringView object);
+
+    Optional<std::string> git_rev_parse(DiagnosticContext& context,
+                                        const Path& git_exe,
+                                        GitRepoLocator locator,
+                                        StringView rev);
 
     Optional<std::string> git_merge_base(DiagnosticContext& context,
                                          const Path& git_exe,
