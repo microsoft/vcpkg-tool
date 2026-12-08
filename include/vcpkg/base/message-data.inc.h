@@ -3154,10 +3154,6 @@ DECLARE_MESSAGE(UpdateBaselineAddBaselineNoManifest,
                 (msg::option),
                 "",
                 "the --{option} switch was passed, but there is no manifest file to add a `builtin-baseline` field to.")
-DECLARE_MESSAGE(UpdateBaselineLocalGitError,
-                (msg::path),
-                "",
-                "git failed to parse HEAD for the local vcpkg registry at \"{path}\"")
 DECLARE_MESSAGE(UpdateBaselineNoConfiguration,
                 (),
                 "",
@@ -3447,6 +3443,10 @@ DECLARE_MESSAGE(WhileCheckingOutPortTreeIsh,
                 "while checking out port {package_name} with git tree {git_tree_sha}")
 DECLARE_MESSAGE(WhileDeterminingVersion, (msg::tool_name), "", "failed to run to determine the {tool_name} version")
 DECLARE_MESSAGE(WhileExtractingThisArchive, (), "", "while extracting this archive")
+DECLARE_MESSAGE(WhileGettingLocalBuiltinBaseline,
+                (),
+                "",
+                "while getting the latest baseline from the local vcpkg git repository")
 DECLARE_MESSAGE(WhileGettingLocalTreeIshObjectsForPorts, (), "", "while getting local treeish objects for ports")
 DECLARE_MESSAGE(WhileLookingForSpec, (msg::spec), "", "while looking for {spec}:")
 DECLARE_MESSAGE(WhileLoadingBaselineVersionForPort,

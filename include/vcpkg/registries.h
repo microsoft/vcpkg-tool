@@ -1,5 +1,6 @@
 #pragma once
 
+#include <vcpkg/base/fwd/diagnostics.h>
 #include <vcpkg/base/fwd/expected.h>
 #include <vcpkg/base/fwd/files.h>
 #include <vcpkg/base/fwd/json.h>
@@ -127,8 +128,11 @@ namespace vcpkg
     };
 
     std::unique_ptr<RegistryImplementation> make_builtin_registry(const VcpkgPaths& paths);
-    std::unique_ptr<RegistryImplementation> make_builtin_registry(const VcpkgPaths& paths, std::string baseline);
-    std::unique_ptr<RegistryImplementation> make_git_registry(const VcpkgPaths& paths,
+    std::unique_ptr<RegistryImplementation> make_builtin_registry(DiagnosticContext& context,
+                                                                  const VcpkgPaths& paths,
+                                                                  std::string baseline);
+    std::unique_ptr<RegistryImplementation> make_git_registry(DiagnosticContext& context,
+                                                              const VcpkgPaths& paths,
                                                               std::string repo,
                                                               std::string reference,
                                                               std::string baseline);
@@ -189,9 +193,12 @@ namespace vcpkg
 
     // runs `git fetch {repo} {reference}`, records a local tracking ref, and returns the hash of that ref.
     // Use {reference} of "HEAD" for the default branch.
-    ExpectedL<std::string> git_fetch_from_remote_registry(const VcpkgPaths& paths,
-                                                          StringView repo,
-                                                          StringView reference);
+    Optional<std::string> git_fetch_from_remote_registry(DiagnosticContext& context,
+                                                         const Filesystem& fs,
+                                                         const Path& git_exe,
+                                                         const Path& registries_cache,
+                                                         StringView repo,
+                                                         StringView reference);
 
     // Returns the effective match length of the package pattern `pattern` against `name`.
     // No match is 0, exact match is SIZE_MAX, wildcard match is the length of the pattern.

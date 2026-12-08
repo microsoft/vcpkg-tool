@@ -736,7 +736,7 @@ namespace vcpkg
         if (m_pimpl->m_bundle.read_only)
         {
             Strings::append(ret, "    vcpkg-readonly: true\n");
-            const auto sha = get_current_git_sha();
+            const auto sha = get_current_git_sha(null_diagnostic_context);
             Strings::append(ret, "    vcpkg-scripts version: ", sha ? StringView(*sha.get()) : "unknown", "\n");
         }
         else
@@ -782,24 +782,20 @@ namespace vcpkg
         Checks::exit_fail(VCPKG_LINE_INFO);
     }
 
-    ExpectedL<std::string> VcpkgPaths::get_current_git_sha() const
+    Optional<std::string> VcpkgPaths::get_current_git_sha(DiagnosticContext& context) const
     {
         if (auto sha = m_pimpl->m_bundle.embedded_git_sha.get())
         {
-            return {*sha, expected_left_tag};
+            return *sha;
         }
 
-        SinkBufferedDiagnosticContext bdc{stderr_sink};
-        if (auto git_tool_path = get_tool_path(bdc, Tools::GIT))
+        if (auto git_tool_path = get_tool_path(context, Tools::GIT))
         {
-            if (auto output = git_rev_parse(
-                    bdc, *git_tool_path, GitRepoLocator{GitRepoLocatorKind::DotGitDir, root / ".git"}, "HEAD"))
-            {
-                return std::move(*output.get());
-            }
+            return git_rev_parse(
+                context, *git_tool_path, GitRepoLocator{GitRepoLocatorKind::DotGitDir, root / ".git"}, "HEAD");
         }
 
-        return LocalizedString::from_raw(bdc.to_string());
+        return nullopt;
     }
 
     LocalizedString VcpkgPaths::get_current_git_sha_baseline_message() const
@@ -813,14 +809,15 @@ namespace vcpkg
                 DiagnosticLine{DiagKind::Note, this->root, msg::format(msgShallowRepositoryDetected)}.to_string());
         }
 
-        auto maybe_cur_sha = get_current_git_sha();
+        SinkBufferedDiagnosticContext bdc{stderr_sink};
+        auto maybe_cur_sha = get_current_git_sha(bdc);
         if (auto p_sha = maybe_cur_sha.get())
         {
             return msg::format(msgCurrentCommitBaseline, msg::commit_sha = *p_sha);
         }
         else
         {
-            return msg::format(msgFailedToDetermineCurrentCommit).append_raw('\n').append_raw(maybe_cur_sha.error());
+            return msg::format(msgFailedToDetermineCurrentCommit).append_raw('\n').append_raw(bdc.to_string());
         }
     }
 
@@ -831,12 +828,30 @@ namespace vcpkg
         return Util::lookup_value(m_pimpl->m_remote_registry_fetches, tracking_ref);
     }
 
-    const ExpectedL<std::string>& VcpkgPaths::git_fetch_from_remote_registry(StringView repo,
+    const ExpectedL<std::string>& VcpkgPaths::git_fetch_from_remote_registry(DiagnosticContext& context,
+                                                                             StringView repo,
                                                                              StringView reference) const
     {
         const auto tracking_ref = RemoteRegistryTrackingRef::from_repo_and_reference(get_filesystem(), repo, reference);
-        auto result = vcpkg::git_fetch_from_remote_registry(*this, repo, reference);
-        return m_pimpl->m_remote_registry_fetches.insert_or_assign(tracking_ref, std::move(result)).first->second;
+        ContextBufferedDiagnosticContext bdc{context};
+        const auto* git_exe = get_tool_path(bdc, Tools::GIT);
+        if (!git_exe)
+        {
+            return m_pimpl->m_remote_registry_fetches
+                .insert_or_assign(tracking_ref, ExpectedL<std::string>(LocalizedString::from_raw(bdc.to_string())))
+                .first->second;
+        }
+
+        auto result =
+            vcpkg::git_fetch_from_remote_registry(bdc, get_filesystem(), *git_exe, registries_cache(), repo, reference);
+        if (auto* commit = result.get())
+        {
+            return m_pimpl->m_remote_registry_fetches.insert_or_assign(tracking_ref, std::move(*commit)).first->second;
+        }
+
+        return m_pimpl->m_remote_registry_fetches
+            .insert_or_assign(tracking_ref, ExpectedL<std::string>(LocalizedString::from_raw(bdc.to_string())))
+            .first->second;
     }
 
     const Optional<std::vector<std::string>>& VcpkgPaths::git_list_remote_registry_cached_tree_files(
@@ -895,7 +910,11 @@ namespace vcpkg
 
     std::unique_ptr<RegistrySet> VcpkgPaths::make_registry_set() const
     {
-        auto registry_set = m_pimpl->m_config.instantiate_registry_set(*this);
+        auto registry_set = m_pimpl->m_config.instantiate_registry_set(console_diagnostic_context, *this);
+        if (!registry_set)
+        {
+            Checks::exit_fail(VCPKG_LINE_INFO);
+        }
         // metrics from configuration
         auto default_registry = registry_set->default_registry();
         auto other_registries = registry_set->registries();

@@ -1,4 +1,5 @@
 #include <vcpkg/base/contractual-constants.h>
+#include <vcpkg/base/diagnostics.h>
 #include <vcpkg/base/files.h>
 #include <vcpkg/base/messages.h>
 #include <vcpkg/base/util.h>
@@ -64,7 +65,11 @@ namespace
                                                              Triplet default_triplet,
                                                              Triplet host_triplet)
     {
-        auto registry_set = configuration.instantiate_registry_set(paths);
+        auto registry_set = configuration.instantiate_registry_set(console_diagnostic_context, paths);
+        if (!registry_set)
+        {
+            Checks::exit_fail(VCPKG_LINE_INFO);
+        }
         auto manifest_scf = parse_manifest_scf_or_exit(manifest, paths, registry_set->is_default_builtin_registry());
         const auto& manifest_core = *manifest_scf->core_paragraph;
         PackageSpec toplevel{manifest_core.name, default_triplet};
@@ -260,35 +265,35 @@ namespace
         }
     }
 
-    void update_baseline_in_config(const VcpkgPaths& paths, RegistryConfig& reg)
+    void update_baseline_in_config(DiagnosticContext& context, const VcpkgPaths& paths, RegistryConfig& reg)
     {
         auto url = reg.pretty_location();
-        auto new_baseline_res = reg.get_latest_baseline(paths);
-
-        if (auto new_baseline = new_baseline_res.get())
+        WarningDiagnosticContext wdc{context};
+        Optional<std::string> new_baseline;
+        if (reg.get_latest_baseline(wdc, paths, new_baseline))
         {
-            if (*new_baseline != reg.baseline)
+            if (new_baseline != reg.baseline)
             {
-                msg::println(msgUpdateBaselineUpdatedBaseline,
-                             msg::url = url,
-                             msg::old_value = reg.baseline.value_or(""),
-                             msg::new_value = new_baseline->value_or(""));
-                reg.baseline = std::move(*new_baseline);
+                wdc.statusln(msg::format(msgUpdateBaselineUpdatedBaseline,
+                                         msg::url = url,
+                                         msg::old_value = reg.baseline.value_or(""),
+                                         msg::new_value = new_baseline.value_or("")));
+                reg.baseline = std::move(new_baseline);
             }
             // new_baseline == reg.baseline
             else
             {
-                msg::println(msgUpdateBaselineNoUpdate, msg::url = url, msg::value = reg.baseline.value_or(""));
+                wdc.statusln(
+                    msg::format(msgUpdateBaselineNoUpdate, msg::url = url, msg::value = reg.baseline.value_or("")));
             }
 
             return;
         }
 
         // this isn't an error, since we want to continue attempting to update baselines
-        msg::println_warning(
-            msg::format(msgUpdateBaselineNoUpdate, msg::url = url, msg::value = reg.baseline.value_or(""))
-                .append_raw('\n')
-                .append(new_baseline_res.error()));
+        wdc.report(DiagnosticLine{
+            DiagKind::Warning,
+            msg::format(msgUpdateBaselineNoUpdate, msg::url = url, msg::value = reg.baseline.value_or(""))});
     }
 
     constexpr CommandSwitch switches[] = {
@@ -425,7 +430,7 @@ namespace vcpkg
                 synthesized_registry.baseline = p->string(VCPKG_LINE_INFO).to_string();
             }
 
-            update_baseline_in_config(paths, synthesized_registry);
+            update_baseline_in_config(console_diagnostic_context, paths, synthesized_registry);
 
             if (auto p = synthesized_registry.baseline.get())
             {
@@ -435,12 +440,12 @@ namespace vcpkg
 
         if (auto default_reg = configuration.config.default_reg.get())
         {
-            update_baseline_in_config(paths, *default_reg);
+            update_baseline_in_config(console_diagnostic_context, paths, *default_reg);
         }
 
         for (auto& reg : configuration.config.registries)
         {
-            update_baseline_in_config(paths, reg);
+            update_baseline_in_config(console_diagnostic_context, paths, reg);
         }
 
         switch (configuration.source)

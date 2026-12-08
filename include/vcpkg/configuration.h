@@ -1,5 +1,6 @@
 #pragma once
 
+#include <vcpkg/base/fwd/diagnostics.h>
 #include <vcpkg/base/fwd/message_sinks.h>
 
 #include <vcpkg/fwd/configuration.h>
@@ -41,7 +42,14 @@ namespace vcpkg
 
         Json::Value serialize() const;
 
-        ExpectedL<Optional<std::string>> get_latest_baseline(const VcpkgPaths& paths) const;
+        // Resolves the latest baseline for this registry:
+        // - Returns true, `out` engaged: succeeded with a baseline value (resolved from git, or the
+        //   existing `baseline` for non-git registries).
+        // - Returns true, `out` disengaged: succeeded, and this registry has no baseline (e.g. a
+        //   non-git registry with no configured `baseline`).
+        // - Returns false (`out` left unmodified, whether engaged or disengaged): failed to resolve
+        //   the baseline and reported diagnostics to `context`.
+        bool get_latest_baseline(DiagnosticContext& context, const VcpkgPaths& paths, Optional<std::string>& out) const;
         StringView pretty_location() const;
     };
 
@@ -57,7 +65,9 @@ namespace vcpkg
         Json::Object serialize() const;
         void validate_as_active() const;
 
-        std::unique_ptr<RegistrySet> instantiate_registry_set(const VcpkgPaths& paths, const Path& config_dir) const;
+        std::unique_ptr<RegistrySet> instantiate_registry_set(DiagnosticContext& context,
+                                                              const VcpkgPaths& paths,
+                                                              const Path& config_dir) const;
 
         bool requests_ce() const;
 
@@ -73,9 +83,9 @@ namespace vcpkg
         Path directory;
         ConfigurationSource source = ConfigurationSource::None;
 
-        std::unique_ptr<RegistrySet> instantiate_registry_set(const VcpkgPaths& paths) const
+        std::unique_ptr<RegistrySet> instantiate_registry_set(DiagnosticContext& context, const VcpkgPaths& paths) const
         {
-            return config.instantiate_registry_set(paths, directory);
+            return config.instantiate_registry_set(context, paths, directory);
         }
     };
 

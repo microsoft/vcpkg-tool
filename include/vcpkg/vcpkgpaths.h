@@ -108,7 +108,7 @@ namespace vcpkg
         const std::string& get_tool_version_required(StringView tool) const;
 
         // Git manipulation in the vcpkg directory
-        ExpectedL<std::string> get_current_git_sha() const;
+        Optional<std::string> get_current_git_sha(DiagnosticContext& context) const;
         LocalizedString get_current_git_sha_baseline_message() const;
         // Git manipulation for remote registries
         // Returns the cached result if this VcpkgPaths instance has already fetched `{uri}` and `{reference}`,
@@ -118,7 +118,9 @@ namespace vcpkg
         // Runs `git fetch {uri} +{reference}:{tracking_ref}`, records a local tracking ref and caches the result
         // for this VcpkgPaths instance, and returns the hash of that ref.
         // Use {reference} of "HEAD" for the default branch.
-        const ExpectedL<std::string>& git_fetch_from_remote_registry(StringView uri, StringView reference) const;
+        const ExpectedL<std::string>& git_fetch_from_remote_registry(DiagnosticContext& context,
+                                                                     StringView uri,
+                                                                     StringView reference) const;
         // Lists relative blob paths under `{relative_path}` for the last fetched commit of `{uri}` and `{reference}`
         // via its local tracking ref in the remote-registry git cache without touching the network, caching the
         // result for this VcpkgPaths instance.
