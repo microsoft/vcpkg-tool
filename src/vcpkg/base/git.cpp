@@ -1,6 +1,7 @@
 #include <vcpkg/base/files.h>
 #include <vcpkg/base/fmt.h>
 #include <vcpkg/base/git.h>
+#include <vcpkg/base/message_sinks.h>
 #include <vcpkg/base/messages.h>
 #include <vcpkg/base/parse.h>
 #include <vcpkg/base/strings.h>
@@ -259,6 +260,36 @@ namespace vcpkg
         return result;
     }
 
+    Optional<std::vector<GitLSTreeEntry>> get_git_directory_trees(DiagnosticContext& context,
+                                                                  const Filesystem& fs,
+                                                                  const Path& git_exe,
+                                                                  const Path& directory_trees_root)
+    {
+        const auto maybe_prefix = git_prefix(context, git_exe, directory_trees_root);
+        if (const auto* prefix = maybe_prefix.get())
+        {
+            const auto locator = GitRepoLocator{GitRepoLocatorKind::CurrentDirectory, directory_trees_root};
+            const auto maybe_index_file = git_index_file(context, fs, git_exe, locator);
+            if (const auto* index_file = maybe_index_file.get())
+            {
+                TempFileDeleter temp_index_file{fs,
+                                                fmt::format("{}_vcpkg_{}.tmp", index_file->native(), get_process_id())};
+                if (fs.copy_file(context, *index_file, temp_index_file.path, CopyOptions::overwrite_existing) &&
+                    git_add_with_index(context, git_exe, directory_trees_root, temp_index_file.path))
+                {
+                    auto maybe_outer_tree_sha = git_write_index_tree(context, git_exe, locator, temp_index_file.path);
+                    if (const auto* outer_tree_sha = maybe_outer_tree_sha.get())
+                    {
+                        return git_ls_tree(context, git_exe, locator, fmt::format("{}:{}", *outer_tree_sha, *prefix));
+                    }
+                }
+            }
+        }
+
+        context.report(DiagnosticLine{DiagKind::Note, msg::format(msgWhileGettingLocalTreeIshObjectsForPorts)});
+        return nullopt;
+    }
+
     bool git_extract_tree(DiagnosticContext& context,
                           const Filesystem& fs,
                           const Path& git_exe,
@@ -401,6 +432,65 @@ namespace vcpkg
 
         fs.remove_all(batch_dir, IgnoreErrors{});
         return true;
+    }
+
+    ExpectedL<Path> git_checkout_port(const Filesystem& fs,
+                                      const Path& git_exe,
+                                      GitRepoLocator locator,
+                                      const Path& versions_output,
+                                      StringView port_name,
+                                      StringView git_tree)
+    {
+        // Check out a git tree into the versioned port recipes folder
+        //
+        // Since we are checking a git tree object, all files will be checked out to the root of `work-tree`.
+        // Because of that, it makes sense to use the git hash as the name for the directory.
+        auto destination = versions_output / port_name / git_tree;
+        if (fs.exists(destination, IgnoreErrors{}))
+        {
+            return destination;
+        }
+
+        SinkBufferedDiagnosticContext bdc{out_sink};
+        if (git_extract_tree(bdc, fs, git_exe, locator, destination, git_tree))
+        {
+            return destination;
+        }
+
+        auto err = std::move(bdc).to_string();
+        if (!err.empty() && err.back() != '\n')
+        {
+            err.push_back('\n');
+        }
+
+        return LocalizedString::from_raw(std::move(err))
+            .append_raw(NotePrefix)
+            .append(msgWhileCheckingOutPortTreeIsh, msg::package_name = port_name, msg::git_tree_sha = git_tree);
+    }
+
+    Optional<std::string> git_show(DiagnosticContext& context,
+                                   const Path& git_exe,
+                                   GitRepoLocator locator,
+                                   StringView object)
+    {
+        StringView args[] = {StringLiteral{"show"}, object};
+        auto cmd = make_git_command(git_exe, locator, args);
+        auto maybe_output = cmd_execute_and_capture_output(context, cmd);
+        if (auto output = check_zero_exit_code(context, cmd, maybe_output))
+        {
+            return std::move(*output);
+        }
+
+        return nullopt;
+    }
+
+    Optional<std::string> git_rev_parse(DiagnosticContext& context,
+                                        const Path& git_exe,
+                                        GitRepoLocator locator,
+                                        StringView rev)
+    {
+        StringView args[] = {StringLiteral{"rev-parse"}, rev};
+        return run_cmd_trim(context, make_git_command(git_exe, locator, args));
     }
 
     Optional<std::string> git_merge_base(

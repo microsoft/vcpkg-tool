@@ -11,6 +11,7 @@
 #include <vcpkg/commands.ci-verify-versions.h>
 #include <vcpkg/paragraphs.h>
 #include <vcpkg/registries.h>
+#include <vcpkg/tools.h>
 #include <vcpkg/vcpkgcmdarguments.h>
 #include <vcpkg/vcpkgpaths.h>
 
@@ -38,8 +39,20 @@ namespace
                          const GitVersionDbEntry& version_entry)
     {
         bool success = true;
-        auto maybe_extracted_tree = paths.versions_dot_git_dir().then(
-            [&](Path&& dot_git) { return paths.git_checkout_port(port_name, version_entry.git_tree, dot_git); });
+        auto maybe_extracted_tree = paths.versions_dot_git_dir().then([&](Path&& dot_git) -> ExpectedL<Path> {
+            SinkBufferedDiagnosticContext bdc{out_sink};
+            if (const auto* git_exe = paths.get_tool_path(bdc, Tools::GIT))
+            {
+                return git_checkout_port(paths.get_filesystem(),
+                                         *git_exe,
+                                         GitRepoLocator{GitRepoLocatorKind::DotGitDir, dot_git},
+                                         paths.versions_output(),
+                                         port_name,
+                                         version_entry.git_tree);
+            }
+
+            return LocalizedString::from_raw(std::move(bdc).to_string());
+        });
         auto extracted_tree = maybe_extracted_tree.get();
         if (!extracted_tree)
         {
@@ -524,9 +537,11 @@ namespace vcpkg
         bool verbose = parsed_args.switch_on(SwitchVerbose);
         bool verify_git_trees = parsed_args.switch_on(SwitchVerifyGitTrees);
 
-        auto port_git_trees =
-            paths.get_builtin_ports_directory_trees(console_diagnostic_context).value_or_exit(VCPKG_LINE_INFO);
         auto& fs = paths.get_filesystem();
+        const auto& git_exe = paths.get_tool_path_required(Tools::GIT);
+        auto port_git_trees =
+            get_git_directory_trees(console_diagnostic_context, fs, git_exe, paths.builtin_ports_directory())
+                .value_or_exit(VCPKG_LINE_INFO);
         auto versions_database =
             load_all_git_versions_files(fs, paths.builtin_registry_versions).value_or_exit(VCPKG_LINE_INFO);
         auto baseline = get_builtin_baseline(paths).value_or_exit(VCPKG_LINE_INFO);

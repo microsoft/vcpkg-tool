@@ -5,8 +5,10 @@
 #include <vcpkg/base/git.h>
 #include <vcpkg/base/json.h>
 #include <vcpkg/base/jsonreader.h>
+#include <vcpkg/base/message_sinks.h>
 #include <vcpkg/base/messages.h>
 #include <vcpkg/base/strings.h>
+#include <vcpkg/base/system.process.h>
 #include <vcpkg/base/util.h>
 
 #include <vcpkg/documentation.h>
@@ -14,6 +16,7 @@
 #include <vcpkg/paragraphs.h>
 #include <vcpkg/registries-parsing.h>
 #include <vcpkg/sourceparagraph.h>
+#include <vcpkg/tools.h>
 #include <vcpkg/vcpkgpaths.h>
 #include <vcpkg/versiondeserializers.h>
 #include <vcpkg/versions.h>
@@ -31,6 +34,175 @@ namespace
     constexpr StringLiteral builtin_registry_git_url_with_dot_git = "https://github.com/microsoft/vcpkg.git";
     constexpr StringLiteral builtin_registry_git_url_git_form = "git@github.com:microsoft/vcpkg";
     constexpr StringLiteral builtin_registry_git_url_git_form_with_dot_git = "git@github.com:microsoft/vcpkg.git";
+
+    Path registries_work_tree_dir(const VcpkgPaths& paths) { return paths.registries_cache() / "git"; }
+
+    Path registries_dot_git_dir(const VcpkgPaths& paths)
+    {
+        return paths.registries_cache() / "git" VCPKG_PREFERRED_SEPARATOR ".git";
+    }
+
+    Path registries_git_trees_dir(const VcpkgPaths& paths) { return paths.registries_cache() / "git-trees"; }
+
+    ExpectedL<std::string> git_show_from_dot_git(const VcpkgPaths& paths,
+                                                 MessageSink& status_sink,
+                                                 const Path& dot_git_dir,
+                                                 StringView object)
+    {
+        SinkBufferedDiagnosticContext bdc{status_sink};
+        if (const auto* git_tool_path = paths.get_tool_path(bdc, Tools::GIT))
+        {
+            if (auto output = vcpkg::git_show(
+                    bdc, *git_tool_path, GitRepoLocator{GitRepoLocatorKind::DotGitDir, dot_git_dir}, object))
+            {
+                return std::move(*output.get());
+            }
+        }
+
+        return LocalizedString::from_raw(std::move(bdc).to_string());
+    }
+
+    ExpectedL<Unit> git_fetch_remote_registry_impl(const VcpkgPaths& paths,
+                                                   StringView repo,
+                                                   StringView treeish,
+                                                   std::string* out_fetch_head)
+    {
+        SinkBufferedDiagnosticContext bdc{stderr_sink};
+
+        auto& fs = paths.get_filesystem();
+        const auto work_tree = registries_work_tree_dir(paths);
+        if (!fs.create_directories(bdc, work_tree))
+        {
+            return LocalizedString::from_raw(std::move(bdc).to_string());
+        }
+
+        const auto dot_git_dir = registries_dot_git_dir(paths);
+        const auto* git_tool_path = paths.get_tool_path(bdc, Tools::GIT);
+        if (!git_tool_path)
+        {
+            return LocalizedString::from_raw(std::move(bdc).to_string());
+        }
+
+        // Serialize `git init`, `git fetch`, and reading `FETCH_HEAD` in the shared remote-registry repo
+        // so concurrent vcpkg instances do not race on repo initialization or clobber each other's `FETCH_HEAD`.
+        // Tree extractions (`git_extract_tree`/`git_extract_trees`) intentionally do not take this lock: they
+        // only write content-addressed objects, use PID-scoped temp paths/indexes, and publish via `rename_or_delete`.
+        auto lock_file = work_tree / ".vcpkg-lock";
+        auto guard = fs.take_exclusive_file_lock(bdc, lock_file);
+        if (!guard)
+        {
+            return LocalizedString::from_raw(std::move(bdc).to_string());
+        }
+
+        Command base_cmd(*git_tool_path);
+        base_cmd.string_arg(Strings::concat("--git-dir=", dot_git_dir))
+            .string_arg(Strings::concat("--work-tree=", work_tree))
+            .string_arg("-c")
+            .string_arg("core.autocrlf=false");
+
+        auto init_cmd = base_cmd;
+        init_cmd.string_arg("init");
+        auto maybe_init_output = cmd_execute_and_capture_output(bdc, init_cmd);
+        if (!check_zero_exit_code(bdc, init_cmd, maybe_init_output))
+        {
+            return LocalizedString::from_raw(std::move(bdc).to_string());
+        }
+
+        auto fetch_git_ref = base_cmd;
+        fetch_git_ref.string_arg("fetch")
+            .string_arg("--update-shallow")
+            .string_arg("--")
+            .string_arg(repo)
+            .string_arg(treeish);
+
+        auto maybe_fetch_output = cmd_execute_and_capture_output(bdc, fetch_git_ref);
+        if (!check_zero_exit_code(bdc, fetch_git_ref, maybe_fetch_output))
+        {
+            return LocalizedString::from_raw(std::move(bdc).to_string());
+        }
+
+        if (out_fetch_head)
+        {
+            if (auto fetch_head = vcpkg::git_rev_parse(
+                    bdc, *git_tool_path, GitRepoLocator{GitRepoLocatorKind::DotGitDir, dot_git_dir}, "FETCH_HEAD"))
+            {
+                *out_fetch_head = std::move(*fetch_head.get());
+                return Unit{};
+            }
+
+            return LocalizedString::from_raw(std::move(bdc).to_string());
+        }
+
+        return Unit{};
+    }
+
+    ExpectedL<std::string> git_fetch_from_remote_registry(const VcpkgPaths& paths, StringView repo, StringView treeish)
+    {
+        std::string commit;
+        return git_fetch_remote_registry_impl(paths, repo, treeish, &commit).map([&commit](Unit) {
+            return std::move(commit);
+        });
+    }
+
+    ExpectedL<Unit> git_fetch(const VcpkgPaths& paths, StringView repo, StringView treeish)
+    {
+        return git_fetch_remote_registry_impl(paths, repo, treeish, nullptr);
+    }
+
+    ExpectedL<std::string> git_show_from_remote_registry(const VcpkgPaths& paths,
+                                                         StringView hash,
+                                                         const Path& relative_path)
+    {
+        return git_show_from_dot_git(paths,
+                                     stderr_sink,
+                                     registries_dot_git_dir(paths),
+                                     fmt::format("{}:{}", hash, relative_path.generic_u8string()));
+    }
+
+    ExpectedL<std::string> git_find_object_id_for_remote_registry_path(const VcpkgPaths& paths,
+                                                                       StringView hash,
+                                                                       const Path& relative_path)
+    {
+        SinkBufferedDiagnosticContext bdc{stderr_sink};
+        if (const auto* git_tool_path = paths.get_tool_path(bdc, Tools::GIT))
+        {
+            const auto dot_git_dir = registries_dot_git_dir(paths);
+            auto revision = fmt::format("{}:{}", hash, relative_path.generic_u8string());
+            if (auto output = vcpkg::git_rev_parse(
+                    bdc, *git_tool_path, GitRepoLocator{GitRepoLocatorKind::DotGitDir, dot_git_dir}, revision))
+            {
+                return std::move(*output.get());
+            }
+        }
+
+        return LocalizedString::from_raw(std::move(bdc).to_string());
+    }
+
+    ExpectedL<Path> git_extract_tree_from_remote_registry(const VcpkgPaths& paths, StringView tree)
+    {
+        auto git_tree_final = registries_git_trees_dir(paths) / tree;
+        if (paths.get_filesystem().exists(git_tree_final, IgnoreErrors{}))
+        {
+            return git_tree_final;
+        }
+
+        SinkBufferedDiagnosticContext bdc{out_sink};
+        if (auto git_path = paths.get_tool_path(bdc, Tools::GIT))
+        {
+            const auto dot_git_dir = registries_dot_git_dir(paths);
+            if (vcpkg::git_extract_tree(bdc,
+                                        paths.get_filesystem(),
+                                        *git_path,
+                                        GitRepoLocator{GitRepoLocatorKind::DotGitDir, dot_git_dir},
+                                        git_tree_final,
+                                        tree))
+            {
+                return git_tree_final;
+            }
+        }
+
+        return LocalizedString::from_raw(std::move(bdc).to_string());
+    }
 
     struct GitTreeStringDeserializer : Json::StringDeserializer
     {
@@ -135,8 +307,8 @@ namespace
                     return std::move(maybe_up_to_date).error();
                 }
 
-                auto maybe_tree = m_paths.git_find_object_id_for_remote_registry_path(lock_entry->commit_id(),
-                                                                                      FileVersions.to_string());
+                auto maybe_tree = git_find_object_id_for_remote_registry_path(
+                    m_paths, lock_entry->commit_id(), FileVersions.to_string());
                 auto tree = maybe_tree.get();
                 if (!tree)
                 {
@@ -148,7 +320,7 @@ namespace
                         .append_raw(maybe_tree.error());
                 }
 
-                auto maybe_path = m_paths.git_extract_tree_from_remote_registry(*tree);
+                auto maybe_path = git_extract_tree_from_remote_registry(m_paths, *tree);
                 auto path = maybe_path.get();
                 if (!path)
                 {
@@ -195,7 +367,7 @@ namespace
             if (!m_stale_versions_tree.has_value())
             {
                 auto maybe_tree =
-                    m_paths.git_find_object_id_for_remote_registry_path(entry->commit_id(), FileVersions.to_string());
+                    git_find_object_id_for_remote_registry_path(m_paths, entry->commit_id(), FileVersions.to_string());
                 auto tree = maybe_tree.get();
                 if (!tree)
                 {
@@ -203,7 +375,7 @@ namespace
                     return get_unstale_stale_versions_tree_path();
                 }
 
-                auto maybe_path = m_paths.git_extract_tree_from_remote_registry(*tree);
+                auto maybe_path = git_extract_tree_from_remote_registry(m_paths, *tree);
                 auto path = maybe_path.get();
                 if (!path)
                 {
@@ -465,8 +637,8 @@ namespace
         {
             const auto destination_tmp = destination_parent / "baseline.json.tmp";
             auto treeish = Strings::concat(commit_sha, ":versions/baseline.json");
-            auto maybe_contents =
-                paths.versions_dot_git_dir().then([&](Path&& dot_git) { return paths.git_show(treeish, dot_git); });
+            auto maybe_contents = paths.versions_dot_git_dir().then(
+                [&](Path&& dot_git) { return git_show_from_dot_git(paths, out_sink, dot_git, treeish); });
 
             if (auto contents = maybe_contents.get())
             {
@@ -633,26 +805,34 @@ namespace
                                         port_name);
     }
 
-    void BuiltinGitRegistry::prefetch_ports(View<VersionSpec> ports) const
+    // Builtin git registries extract ports to `<versions_output>/<port_name>/<git_tree>`, whereas
+    // remote git registries share the flat `<registries_cache>/git-trees/<git_tree>` layout with
+    // `versions/` tree extractions (and existing persistent caches). `include_port_name_in_dest`
+    // selects between those two layouts so prefetch populates the exact path `try_load_port` checks.
+    void prefetch_git_registry_ports(const VcpkgPaths& paths,
+                                     const Path& versions_dir,
+                                     const Path& dot_git_dir,
+                                     const Path& output_base,
+                                     bool include_port_name_in_dest,
+                                     View<VersionSpec> ports)
     {
         if (ports.size() < 2)
         {
             return;
         }
 
-        auto maybe_dot_git = m_paths.versions_dot_git_dir();
-        const auto* dot_git = maybe_dot_git.get();
-        if (!dot_git)
+        const auto* git_path = paths.get_tool_path(null_diagnostic_context, Tools::GIT);
+        if (!git_path)
         {
             return;
         }
 
-        const auto& fs = m_paths.get_filesystem();
-        std::vector<GitLSTreeEntry> port_trees;
-        port_trees.reserve(ports.size());
+        const auto& fs = paths.get_filesystem();
+        std::vector<GitTreeExtraction> extractions;
+        extractions.reserve(ports.size());
         for (const auto& spec : ports)
         {
-            auto maybe_entries = load_git_versions_file(fs, m_paths.builtin_registry_versions, spec.port_name).entries;
+            auto maybe_entries = load_git_versions_file(fs, versions_dir, spec.port_name).entries;
             auto* opt_entries = maybe_entries.get();
             if (!opt_entries) continue;
             auto* entries = opt_entries->get();
@@ -663,11 +843,41 @@ namespace
             });
             if (it != entries->end())
             {
-                port_trees.emplace_back(std::string(spec.port_name), std::move(it->git_tree));
+                auto dest = output_base;
+                if (include_port_name_in_dest)
+                {
+                    dest /= spec.port_name;
+                }
+
+                dest /= it->git_tree;
+                extractions.push_back(GitTreeExtraction{std::move(dest), std::move(it->git_tree)});
             }
         }
 
-        m_paths.git_checkout_ports(port_trees, *dot_git);
+        if (extractions.size() >= 2)
+        {
+            (void)vcpkg::git_extract_trees(null_diagnostic_context,
+                                           fs,
+                                           *git_path,
+                                           GitRepoLocator{GitRepoLocatorKind::DotGitDir, dot_git_dir},
+                                           output_base,
+                                           extractions);
+        }
+    }
+
+    void BuiltinGitRegistry::prefetch_ports(View<VersionSpec> ports) const
+    {
+        if (ports.size() < 2)
+        {
+            return;
+        }
+
+        auto maybe_dot_git = m_paths.versions_dot_git_dir();
+        if (const auto* dot_git = maybe_dot_git.get())
+        {
+            prefetch_git_registry_ports(
+                m_paths, m_paths.builtin_registry_versions, *dot_git, m_paths.versions_output(), true, ports);
+        }
     }
 
     ExpectedL<Unit> BuiltinGitRegistry::append_all_port_names(std::vector<std::string>& out) const
@@ -810,7 +1020,7 @@ namespace
             }
 
             auto path_to_baseline = Path(FileVersions) / FileBaselineDotJson;
-            auto maybe_contents = m_paths.git_show_from_remote_registry(m_baseline_identifier, path_to_baseline);
+            auto maybe_contents = git_show_from_remote_registry(m_paths, m_baseline_identifier, path_to_baseline);
             if (!maybe_contents)
             {
                 auto& maybe_lock_entry = get_lock_entry();
@@ -826,13 +1036,13 @@ namespace
                     return std::move(maybe_up_to_date).error();
                 }
 
-                maybe_contents = m_paths.git_show_from_remote_registry(m_baseline_identifier, path_to_baseline);
+                maybe_contents = git_show_from_remote_registry(m_paths, m_baseline_identifier, path_to_baseline);
             }
 
             if (!maybe_contents)
             {
                 msg::println(msgFetchingBaselineInfo, msg::package_name = m_repo);
-                auto maybe_err = m_paths.git_fetch(m_repo, m_baseline_identifier);
+                auto maybe_err = git_fetch(m_paths, m_repo, m_baseline_identifier);
                 if (!maybe_err)
                 {
                     get_global_metrics_collector().track_define(DefineMetric::RegistriesErrorCouldNotFindBaseline);
@@ -841,7 +1051,7 @@ namespace
                         .append(maybe_err.error());
                 }
 
-                maybe_contents = m_paths.git_show_from_remote_registry(m_baseline_identifier, path_to_baseline);
+                maybe_contents = git_show_from_remote_registry(m_paths, m_baseline_identifier, path_to_baseline);
             }
 
             if (!maybe_contents)
@@ -888,33 +1098,15 @@ namespace
         }
 
         auto maybe_versions_path = get_stale_versions_tree_path();
-        const auto* versions_path = maybe_versions_path.get();
-        if (!versions_path)
+        if (const auto* versions_path = maybe_versions_path.get())
         {
-            return;
+            prefetch_git_registry_ports(m_paths,
+                                        versions_path->p,
+                                        registries_dot_git_dir(m_paths),
+                                        registries_git_trees_dir(m_paths),
+                                        false,
+                                        ports);
         }
-
-        const auto& fs = m_paths.get_filesystem();
-        std::vector<std::string> trees;
-        trees.reserve(ports.size());
-        for (const auto& spec : ports)
-        {
-            auto maybe_entries = load_git_versions_file(fs, versions_path->p, spec.port_name).entries;
-            auto* opt_entries = maybe_entries.get();
-            if (!opt_entries) continue;
-            auto* entries = opt_entries->get();
-            if (!entries) continue;
-
-            auto it = std::find_if(entries->begin(), entries->end(), [&](const GitVersionDbEntry& entry) noexcept {
-                return entry.version.version == spec.version;
-            });
-            if (it != entries->end())
-            {
-                trees.push_back(std::move(it->git_tree));
-            }
-        }
-
-        m_paths.git_extract_trees_from_remote_registry(trees);
     }
 
     ExpectedL<bool> GitRegistry::try_append_all_port_names_no_network(std::vector<std::string>&) const
@@ -961,13 +1153,28 @@ namespace
         }
 
         return m_paths.versions_dot_git_dir()
-            .then([&, this](Path&& dot_git) {
-                return m_paths.git_checkout_port(port_name, it->git_tree, dot_git).map_error([](LocalizedString&& err) {
-                    return std::move(err)
-                        .append_raw('\n')
-                        .append_raw(NotePrefix)
-                        .append(msgSeeURL, msg::url = docs::troubleshoot_versioning_url);
-                });
+            .then([&, this](Path&& dot_git) -> ExpectedL<Path> {
+                SinkBufferedDiagnosticContext bdc{out_sink};
+                if (const auto* git_exe = m_paths.get_tool_path(bdc, Tools::GIT))
+                {
+                    return git_checkout_port(m_paths.get_filesystem(),
+                                             *git_exe,
+                                             GitRepoLocator{GitRepoLocatorKind::DotGitDir, dot_git},
+                                             m_paths.versions_output(),
+                                             port_name,
+                                             it->git_tree)
+                        .map_error([](LocalizedString&& err) {
+                            return std::move(err)
+                                .append_raw('\n')
+                                .append_raw(NotePrefix)
+                                .append(msgSeeURL, msg::url = docs::troubleshoot_versioning_url);
+                        });
+                }
+
+                return LocalizedString::from_raw(std::move(bdc).to_string())
+                    .append_raw('\n')
+                    .append_raw(NotePrefix)
+                    .append(msgSeeURL, msg::url = docs::troubleshoot_versioning_url);
             })
             .then([this, &it](Path&& p) -> ExpectedL<SourceControlFileAndLocation> {
                 return Paragraphs::try_load_port_required(
@@ -1061,7 +1268,7 @@ namespace
             return format_version_git_entry_missing(port_name, version, last_loaded);
         }
 
-        return parent.m_paths.git_extract_tree_from_remote_registry(it->git_tree)
+        return git_extract_tree_from_remote_registry(parent.m_paths, it->git_tree)
             .then([this, &it](Path&& p) -> ExpectedL<SourceControlFileAndLocation> {
                 return Paragraphs::try_load_port_required(
                            parent.m_paths.get_filesystem(),
@@ -1196,7 +1403,7 @@ namespace vcpkg
         if (it == range.second)
         {
             msg::println(msgFetchingRegistryInfo, msg::url = repo, msg::value = reference);
-            auto maybe_commit = paths.git_fetch_from_remote_registry(repo, reference);
+            auto maybe_commit = git_fetch_from_remote_registry(paths, repo, reference);
             if (auto commit = maybe_commit.get())
             {
                 it = lockdata.emplace(repo.to_string(), EntryData{reference.to_string(), *commit, false});
@@ -1218,7 +1425,7 @@ namespace vcpkg
             StringView reference(data->second.reference);
             msg::println(msgFetchingRegistryInfo, msg::url = repo, msg::value = reference);
 
-            auto maybe_commit_id = paths.git_fetch_from_remote_registry(repo, reference);
+            auto maybe_commit_id = git_fetch_from_remote_registry(paths, repo, reference);
             if (const auto commit_id = maybe_commit_id.get())
             {
                 data->second.commit_id = *commit_id;
