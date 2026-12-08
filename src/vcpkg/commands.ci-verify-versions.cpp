@@ -584,10 +584,20 @@ namespace vcpkg
         Optional<VerifyGitTreesContext> verify_git_trees_ctx;
         if (verify_git_trees)
         {
-            verify_git_trees_ctx.emplace(
-                VerifyGitTreesContext{paths.get_tool_path_required(Tools::GIT),
-                                      paths.versions_dot_git_dir().value_or_exit(VCPKG_LINE_INFO),
-                                      paths.versions_output()});
+            auto maybe_dot_git = git_absolute_git_dir(
+                console_diagnostic_context,
+                fs,
+                git_exe,
+                GitRepoLocator{GitRepoLocatorKind::CurrentDirectory, paths.builtin_registry_versions});
+            if (auto* dot_git = maybe_dot_git.get())
+            {
+                verify_git_trees_ctx.emplace(
+                    VerifyGitTreesContext{git_exe, std::move(*dot_git), paths.versions_output()});
+            }
+            else
+            {
+                Checks::exit_fail(VCPKG_LINE_INFO);
+            }
         }
 
         // We run version database checks at the end in case any of the above created new cache entries

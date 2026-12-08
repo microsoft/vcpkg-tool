@@ -795,20 +795,13 @@ namespace vcpkg
     Path VcpkgPaths::baselines_output() const { return buildtrees() / "versioning_" / "baselines"; }
     Path VcpkgPaths::versions_output() const { return buildtrees() / "versioning_" / "versions"; }
 
-    ExpectedL<Path> VcpkgPaths::versions_dot_git_dir() const
-    {
-        return m_pimpl->m_fs.try_find_file_recursively_up(builtin_registry_versions.parent_path(), ".git")
-            .map([](Path&& dot_git_parent) { return std::move(dot_git_parent) / ".git"; });
-    }
-
     Optional<std::string> VcpkgPaths::get_scripts_version(DiagnosticContext& context) const
     {
         if (auto git_tool_path = get_tool_path(context, Tools::GIT))
         {
-            const auto dot_git_dir = root / ".git";
             auto cmd = Command(*git_tool_path)
-                           .string_arg("--git-dir")
-                           .string_arg(dot_git_dir)
+                           .string_arg("-C")
+                           .string_arg(root)
                            .string_arg("-c")
                            .string_arg("core.autocrlf=false")
                            .string_arg("show")
@@ -890,7 +883,7 @@ namespace vcpkg
         if (auto git_tool_path = get_tool_path(context, Tools::GIT))
         {
             return git_rev_parse(
-                context, *git_tool_path, GitRepoLocator{GitRepoLocatorKind::DotGitDir, root / ".git"}, "HEAD");
+                context, *git_tool_path, GitRepoLocator{GitRepoLocatorKind::CurrentDirectory, root}, "HEAD");
         }
 
         return nullopt;

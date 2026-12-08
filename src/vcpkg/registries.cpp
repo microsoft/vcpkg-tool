@@ -521,9 +521,22 @@ namespace
 
         const ExpectedL<Path>& dot_git_dir() const
         {
-            return m_dot_git_dir.get([this]() {
-                return m_fs.try_find_file_recursively_up(m_builtin_registry_versions.parent_path(), ".git")
-                    .map([](Path&& dot_git_parent) { return std::move(dot_git_parent) / ".git"; });
+            return m_dot_git_dir.get([this]() -> ExpectedL<Path> {
+                Path search_dir = m_builtin_registry_versions;
+                if (!m_fs.exists(search_dir, IgnoreErrors{}))
+                {
+                    search_dir = m_builtin_registry_versions.parent_path();
+                }
+
+                SinkBufferedDiagnosticContext bdc{out_sink};
+                auto maybe_dot_git = git_absolute_git_dir(
+                    bdc, m_fs, m_git_exe, GitRepoLocator{GitRepoLocatorKind::CurrentDirectory, search_dir});
+                if (auto* dot_git = maybe_dot_git.get())
+                {
+                    return std::move(*dot_git);
+                }
+
+                return LocalizedString::from_raw(std::move(bdc).to_string());
             });
         }
 
