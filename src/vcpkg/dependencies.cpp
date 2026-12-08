@@ -1558,17 +1558,22 @@ namespace vcpkg
                         {
                             to_prefetch.push_back(VersionSpec{dep.name, over_it->second});
                         }
-                        else if (auto maybe_ver = m_base_provider.get_baseline_version(dep.name))
+                        else
                         {
-                            to_prefetch.push_back(VersionSpec{dep.name, std::move(*maybe_ver.get())});
+                            auto maybe_ver = m_base_provider.get_baseline_version(dep.name);
+                            if (auto* ver = maybe_ver.get())
+                            {
+                                to_prefetch.push_back(VersionSpec{dep.name, std::move(*ver)});
+                            }
                         }
                     }
 
                     if (!is_overridden)
                     {
-                        if (auto maybe_dep_ver = dep.constraint.try_get_minimum_version())
+                        auto maybe_dep_ver = dep.constraint.try_get_minimum_version();
+                        if (auto* dep_ver = maybe_dep_ver.get())
                         {
-                            to_prefetch.push_back(VersionSpec{dep.name, std::move(*maybe_dep_ver.get())});
+                            to_prefetch.push_back(VersionSpec{dep.name, std::move(*dep_ver)});
                         }
                     }
                 }

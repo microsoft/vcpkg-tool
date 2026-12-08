@@ -31,28 +31,30 @@ namespace
         }
     }
 
+    struct VerifyGitTreesContext
+    {
+        Path git_exe;
+        Path dot_git;
+        Path versions_output;
+    };
+
     bool verify_git_tree(MessageSink& errors_sink,
                          MessageSink& success_sink,
-                         const VcpkgPaths& paths,
+                         const Filesystem& fs,
+                         const VerifyGitTreesContext& ctx,
                          const std::string& port_name,
                          const Path& versions_file_path,
                          const GitVersionDbEntry& version_entry)
     {
         bool success = true;
-        auto maybe_extracted_tree = paths.versions_dot_git_dir().then([&](Path&& dot_git) -> ExpectedL<Path> {
-            SinkBufferedDiagnosticContext bdc{out_sink};
-            if (const auto* git_exe = paths.get_tool_path(bdc, Tools::GIT))
-            {
-                return git_checkout_port(paths.get_filesystem(),
-                                         *git_exe,
-                                         GitRepoLocator{GitRepoLocatorKind::DotGitDir, dot_git},
-                                         paths.versions_output(),
-                                         port_name,
-                                         version_entry.git_tree);
-            }
-
-            return LocalizedString::from_raw(std::move(bdc).to_string());
-        });
+        SinkBufferedDiagnosticContext bdc{out_sink};
+        auto maybe_extracted_tree = git_checkout_port(bdc,
+                                                      fs,
+                                                      ctx.git_exe,
+                                                      GitRepoLocator{GitRepoLocatorKind::DotGitDir, ctx.dot_git},
+                                                      ctx.versions_output,
+                                                      port_name,
+                                                      version_entry.git_tree);
         auto extracted_tree = maybe_extracted_tree.get();
         if (!extracted_tree)
         {
@@ -60,7 +62,7 @@ namespace
             errors_sink.println(Color::error,
                                 LocalizedString::from_raw(versions_file_path)
                                     .append_raw(": ")
-                                    .append(maybe_extracted_tree.error())
+                                    .append_raw(bdc.to_string())
                                     .append_raw('\n')
                                     .append_raw(NotePrefix)
                                     .append(msgWhileValidatingVersion, msg::version = version_entry.version.version));
@@ -68,7 +70,7 @@ namespace
         }
 
         auto load_result = Paragraphs::try_load_port_required(
-            paths.get_filesystem(),
+            fs,
             port_name,
             PortLocation(*extracted_tree,
                          Paragraphs::builtin_git_tree_spdx_location(version_entry.git_tree),
@@ -579,6 +581,15 @@ namespace vcpkg
             }
         }
 
+        Optional<VerifyGitTreesContext> verify_git_trees_ctx;
+        if (verify_git_trees)
+        {
+            verify_git_trees_ctx.emplace(
+                VerifyGitTreesContext{paths.get_tool_path_required(Tools::GIT),
+                                      paths.versions_dot_git_dir().value_or_exit(VCPKG_LINE_INFO),
+                                      paths.versions_output()});
+        }
+
         // We run version database checks at the end in case any of the above created new cache entries
         for (auto&& versions_cache_entry : versions_database.cache())
         {
@@ -599,13 +610,14 @@ namespace vcpkg
                 continue;
             }
 
-            if (verify_git_trees)
+            if (const auto* ctx = verify_git_trees_ctx.get())
             {
                 for (auto&& version_entry : *entries)
                 {
                     success &= verify_git_tree(errors_sink,
                                                success_sink,
-                                               paths,
+                                               fs,
+                                               *ctx,
                                                port_name,
                                                versions_cache_entry.second.versions_file_path,
                                                version_entry);

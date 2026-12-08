@@ -111,7 +111,7 @@ namespace vcpkg
         const std::string& get_tool_version_required(StringView tool) const;
 
         // Git manipulation in the vcpkg directory
-        ExpectedL<std::string> get_current_git_sha() const;
+        Optional<std::string> get_current_git_sha(DiagnosticContext& context) const;
         LocalizedString get_current_git_sha_baseline_message() const;
 
         const ManifestAndPath* get_manifest() const;

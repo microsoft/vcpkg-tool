@@ -111,12 +111,13 @@ namespace vcpkg
                            const Path& temp_parent,
                            View<GitTreeExtraction> trees);
 
-    ExpectedL<Path> git_checkout_port(const Filesystem& fs,
-                                      const Path& git_exe,
-                                      GitRepoLocator locator,
-                                      const Path& versions_output,
-                                      StringView port_name,
-                                      StringView git_tree);
+    Optional<Path> git_checkout_port(DiagnosticContext& context,
+                                     const Filesystem& fs,
+                                     const Path& git_exe,
+                                     GitRepoLocator locator,
+                                     const Path& versions_output,
+                                     StringView port_name,
+                                     StringView git_tree);
 
     Optional<std::string> git_show(DiagnosticContext& context,
                                    const Path& git_exe,

@@ -1,7 +1,6 @@
 #include <vcpkg/base/files.h>
 #include <vcpkg/base/fmt.h>
 #include <vcpkg/base/git.h>
-#include <vcpkg/base/message_sinks.h>
 #include <vcpkg/base/messages.h>
 #include <vcpkg/base/parse.h>
 #include <vcpkg/base/strings.h>
@@ -396,8 +395,15 @@ namespace vcpkg
         auto mktree_cmd = make_git_command(git_exe, locator, mktree_args);
         auto maybe_outer_tree_sha = run_cmd_trim(context, mktree_cmd, mktree_settings);
         const auto* outer_tree_sha = maybe_outer_tree_sha.get();
-        if (!outer_tree_sha || !is_git_sha(*outer_tree_sha))
+        if (!outer_tree_sha)
         {
+            return false;
+        }
+
+        if (!is_git_sha(*outer_tree_sha))
+        {
+            context.report_error_with_log(
+                *outer_tree_sha, msgGitUnexpectedCommandOutputCmd, msg::command_line = mktree_cmd.command_line());
             return false;
         }
 
@@ -409,6 +415,7 @@ namespace vcpkg
             return false;
         }
 
+        bool succeeded = true;
         for (size_t i = 0; i < remaining.size(); ++i)
         {
             Path extracted = batch_dir / std::to_string(i);
@@ -423,23 +430,28 @@ namespace vcpkg
             {
                 if (!fs.create_directories(context, parent).has_value())
                 {
+                    succeeded = false;
                     continue;
                 }
             }
 
-            (void)fs.rename_or_delete(context, extracted, dest);
+            if (!fs.rename_or_delete(context, extracted, dest).has_value())
+            {
+                succeeded = false;
+            }
         }
 
         fs.remove_all(batch_dir, IgnoreErrors{});
-        return true;
+        return succeeded;
     }
 
-    ExpectedL<Path> git_checkout_port(const Filesystem& fs,
-                                      const Path& git_exe,
-                                      GitRepoLocator locator,
-                                      const Path& versions_output,
-                                      StringView port_name,
-                                      StringView git_tree)
+    Optional<Path> git_checkout_port(DiagnosticContext& context,
+                                     const Filesystem& fs,
+                                     const Path& git_exe,
+                                     GitRepoLocator locator,
+                                     const Path& versions_output,
+                                     StringView port_name,
+                                     StringView git_tree)
     {
         // Check out a git tree into the versioned port recipes folder
         //
@@ -451,21 +463,15 @@ namespace vcpkg
             return destination;
         }
 
-        SinkBufferedDiagnosticContext bdc{out_sink};
-        if (git_extract_tree(bdc, fs, git_exe, locator, destination, git_tree))
+        if (git_extract_tree(context, fs, git_exe, locator, destination, git_tree))
         {
             return destination;
         }
 
-        auto err = std::move(bdc).to_string();
-        if (!err.empty() && err.back() != '\n')
-        {
-            err.push_back('\n');
-        }
-
-        return LocalizedString::from_raw(std::move(err))
-            .append_raw(NotePrefix)
-            .append(msgWhileCheckingOutPortTreeIsh, msg::package_name = port_name, msg::git_tree_sha = git_tree);
+        context.report(DiagnosticLine{
+            DiagKind::Note,
+            msg::format(msgWhileCheckingOutPortTreeIsh, msg::package_name = port_name, msg::git_tree_sha = git_tree)});
+        return nullopt;
     }
 
     Optional<std::string> git_show(DiagnosticContext& context,
