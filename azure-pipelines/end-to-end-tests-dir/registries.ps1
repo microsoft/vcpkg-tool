@@ -383,6 +383,64 @@ finally
     Pop-Location
 }
 
+# test that instantiating an unused git registry does not eagerly load vcpkg-lock.json
+Write-Trace "test unused git registry does not eagerly load lockfile"
+$manifestDir = "$TestingRoot/unused-git-registry-lazy-lockfile"
+
+New-Item -Path $manifestDir -ItemType Directory | Out-Null
+$manifestDir = (Get-Item $manifestDir).FullName
+
+Push-Location $manifestDir
+try
+{
+    $vcpkgJson = @{
+        "name" = "manifest-test";
+        "version-string" = "1.0.0";
+        "dependencies" = @(
+            "vcpkg-internal-e2e-test-port"
+        );
+        "overrides" = @(@{
+            "name" = "unused";
+            "version" = "0";
+        })
+    }
+    $vcpkgConfigurationJson = @{
+        "default-registry" = $null;
+        "registries" = @(
+            @{
+                "kind" = "filesystem";
+                "path" = $filesystemRegistry;
+                "packages" = @( "vcpkg-internal-e2e-test-port" )
+            },
+            @{
+                "kind" = "git";
+                "repository" = "/";
+                "baseline" = $gitMainBaselineCommit;
+                "packages" = @( "unused-git-port" )
+            }
+        )
+    }
+
+    New-Item -Path 'vcpkg.json' -ItemType File `
+        -Value (ConvertTo-Json -Depth 5 -InputObject $vcpkgJson) | Out-Null
+    New-Item -Path 'vcpkg-configuration.json' -ItemType File `
+        -Value (ConvertTo-Json -Depth 5 -InputObject $vcpkgConfigurationJson) | Out-Null
+
+    New-Item -Path "$installRoot/vcpkg" -ItemType Directory -Force | Out-Null
+    Set-Content -LiteralPath "$installRoot/vcpkg/vcpkg-lock.json" -Value '{invalid' -Encoding Ascii -NoNewline
+
+    $out = Run-VcpkgAndCaptureOutput install @commonArgs --dry-run --debug '--feature-flags=registries,manifests'
+    Throw-IfFailed
+    if ($out -match 'Failed to load lockfile') {
+        throw "Unused git registry eagerly loaded vcpkg-lock.json:`n$out"
+    }
+}
+finally
+{
+    Remove-Item -LiteralPath "$installRoot/vcpkg/vcpkg-lock.json" -ErrorAction SilentlyContinue
+    Pop-Location
+}
+
 # test builtin registry
 Write-Trace "test builtin registry with baseline"
 $manifestDir = "$TestingRoot/manifest-builtin"
