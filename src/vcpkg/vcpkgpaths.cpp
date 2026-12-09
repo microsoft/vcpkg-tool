@@ -882,8 +882,12 @@ namespace vcpkg
 
         if (auto git_tool_path = get_tool_path(context, Tools::GIT))
         {
+            // Intentionally use `--git-dir=<root>/.git` rather than `-C <root>`: Git follows
+            // `.git` gitfiles (worktrees and submodules), while refusing to walk up into an
+            // unrelated ancestor repository for non-git/ZIP copies of vcpkg or accept a stray
+            // `GIT_DIR` from the environment.
             return git_rev_parse(
-                context, *git_tool_path, GitRepoLocator{GitRepoLocatorKind::CurrentDirectory, root}, "HEAD");
+                context, *git_tool_path, GitRepoLocator{GitRepoLocatorKind::DotGitDir, root / ".git"}, "HEAD");
         }
 
         return nullopt;
