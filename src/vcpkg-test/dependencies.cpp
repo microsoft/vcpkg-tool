@@ -40,6 +40,12 @@ struct MockBaselineProvider : IBaselineProvider
 struct MockVersionedPortfileProvider : IVersionedPortfileProvider
 {
     mutable std::map<std::string, std::map<Version, SourceControlFileAndLocation, VersionMapLess>> v;
+    mutable std::vector<std::vector<VersionSpec>> prefetch_batches;
+
+    void prefetch_ports(View<VersionSpec> ports) const override
+    {
+        prefetch_batches.emplace_back(ports.begin(), ports.end());
+    }
 
     ExpectedL<const SourceControlFileAndLocation&> get_control_file(
         const vcpkg::VersionSpec& versionspec) const override
@@ -1986,6 +1992,45 @@ TEST_CASE ("version install self features", "[versionplan]")
 
     REQUIRE(install_plan.size() == 1);
     check_name_and_version(install_plan.install_actions[0], "a", {"1", 0}, {"x", "y"});
+}
+
+TEST_CASE ("version install prefetch does not repeat pending versions", "[versionplan]")
+{
+    MockBaselineProvider bp;
+    MockVersionedPortfileProvider vp;
+    std::vector<Dependency> root_deps;
+
+    for (int i = 0; i < 4; ++i)
+    {
+        auto parent = "parent-" + std::to_string(i);
+        auto leaf = "leaf-" + std::to_string(i);
+        bp.v[parent] = {"1", 0};
+        bp.v[leaf] = {"1", 0};
+        vp.emplace(std::string(leaf), {"1", 0}, VersionScheme::Relaxed);
+        vp.emplace(std::string(parent), {"1", 0}, VersionScheme::Relaxed)
+            .source_control_file->core_paragraph->dependencies.push_back(Dependency{leaf});
+        root_deps.push_back(Dependency{parent});
+    }
+
+    MockCMakeVarProvider var_provider;
+    auto install_plan = create_versioned_install_plan(vp, bp, var_provider, root_deps, {}, toplevel_spec())
+                            .value_or_exit(VCPKG_LINE_INFO);
+    REQUIRE(install_plan.size() == 8);
+
+    std::unordered_set<VersionSpec, VersionSpecHasher> seen;
+    size_t total_prefetched = 0;
+    for (const auto& batch : vp.prefetch_batches)
+    {
+        REQUIRE(batch.size() >= 2);
+        for (const auto& spec : batch)
+        {
+            ++total_prefetched;
+            CHECK(seen.insert(spec).second);
+        }
+    }
+
+    REQUIRE(total_prefetched == 8);
+    REQUIRE(seen.size() == 8);
 }
 
 static auto create_versioned_install_plan(MockVersionedPortfileProvider& vp,

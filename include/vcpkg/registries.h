@@ -1,5 +1,6 @@
 #pragma once
 
+#include <vcpkg/base/fwd/diagnostics.h>
 #include <vcpkg/base/fwd/expected.h>
 #include <vcpkg/base/fwd/files.h>
 #include <vcpkg/base/fwd/json.h>
@@ -47,10 +48,18 @@ namespace vcpkg
             bool stale() const { return data->second.stale; }
             const std::string& uri() const { return data->first; }
 
-            ExpectedL<Unit> ensure_up_to_date(const VcpkgPaths& paths) const;
+            bool ensure_up_to_date(DiagnosticContext& context,
+                                   const Filesystem& fs,
+                                   const Path& git_exe,
+                                   const Path& registries_cache) const;
         };
 
-        ExpectedL<Entry> get_or_fetch(const VcpkgPaths& paths, StringView repo, StringView reference);
+        Optional<Entry> get_or_fetch(DiagnosticContext& context,
+                                     const Filesystem& fs,
+                                     const Path& git_exe,
+                                     const Path& registries_cache,
+                                     StringView repo,
+                                     StringView reference);
 
         LockDataType lockdata;
         bool modified = false;
@@ -85,6 +94,9 @@ namespace vcpkg
         // Otherwise, if the port is in the baseline, returns the version that baseline denotes.
         // Otherwise, the Optional is disengaged.
         virtual ExpectedL<Optional<Version>> get_baseline_version(StringView port_name) const = 0;
+
+        // Best-effort hint to batch-extract multiple port versions ahead of individual try_load_port calls.
+        virtual void prefetch_ports(View<VersionSpec>) const { }
 
         virtual ~RegistryImplementation() = default;
     };
@@ -128,6 +140,8 @@ namespace vcpkg
 
         ExpectedL<Optional<Version>> baseline_for_port(StringView port_name) const;
 
+        void prefetch_ports(View<VersionSpec> ports) const;
+
         View<Registry> registries() const { return registries_; }
 
         const RegistryImplementation* default_registry() const { return default_registry_.get(); }
@@ -151,8 +165,11 @@ namespace vcpkg
     };
 
     std::unique_ptr<RegistryImplementation> make_builtin_registry(const VcpkgPaths& paths);
-    std::unique_ptr<RegistryImplementation> make_builtin_registry(const VcpkgPaths& paths, std::string baseline);
-    std::unique_ptr<RegistryImplementation> make_git_registry(const VcpkgPaths& paths,
+    std::unique_ptr<RegistryImplementation> make_builtin_registry(DiagnosticContext& context,
+                                                                  const VcpkgPaths& paths,
+                                                                  std::string baseline);
+    std::unique_ptr<RegistryImplementation> make_git_registry(DiagnosticContext& context,
+                                                              const VcpkgPaths& paths,
                                                               std::string repo,
                                                               std::string reference,
                                                               std::string baseline);

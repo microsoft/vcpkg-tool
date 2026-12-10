@@ -1462,8 +1462,11 @@ namespace vcpkg
             {
                 PackageSpec spec;
                 View<Dependency> deps;
+                bool prefetched = false;
             };
             std::vector<ConstraintFrame> m_resolve_stack;
+            size_t m_prefetched_stack_size = 0;
+            std::unordered_set<VersionSpec, VersionSpecHasher> m_prefetched_versions;
 
             // Add an initial requirement for a package.
             // Returns a reference to the node to place additional constraints
@@ -1476,6 +1479,7 @@ namespace vcpkg
             void require_port_defaults(PackageNode& ref, const std::string& origin);
 
             void resolve_stack(const ConstraintFrame& frame);
+            void prefetch_frame(const ConstraintFrame& frame);
             const CMakeVars::CMakeVars& batch_load_vars(const ConstraintFrame& frame);
 
             const PackageNode* find_package(const PackageSpec& spec) const;
@@ -1526,8 +1530,101 @@ namespace vcpkg
             return *vars;
         }
 
+        void VersionedPackageGraph::prefetch_frame(const ConstraintFrame& frame)
+        {
+            if (frame.prefetched && m_prefetched_stack_size >= m_resolve_stack.size())
+            {
+                return;
+            }
+
+            std::vector<VersionSpec> to_prefetch;
+            auto add_spec = [&](VersionSpec&& spec) {
+                if (m_prefetched_versions.insert(spec).second)
+                {
+                    to_prefetch.push_back(std::move(spec));
+                }
+            };
+
+            auto collect_deps = [&](const ConstraintFrame& f, bool load_vars_if_needed) {
+                bool all_evaluated = true;
+                for (auto&& dep : f.deps)
+                {
+                    if (!dep.platform.is_empty())
+                    {
+                        if (load_vars_if_needed)
+                        {
+                            if (!dep.platform.evaluate(batch_load_vars(f))) continue;
+                        }
+                        else
+                        {
+                            const auto* vars = m_var_provider.get_dep_info_vars(f.spec);
+                            if (!vars)
+                            {
+                                all_evaluated = false;
+                                continue;
+                            }
+                            if (!dep.platform.evaluate(*vars)) continue;
+                        }
+                    }
+
+                    if (Util::Maps::contains(m_failed_nodes, dep.name)) continue;
+                    if (m_o_provider.get_control_file(dep.name)) continue;
+
+                    PackageSpec dep_spec(dep.name, dep.host ? m_host_triplet : f.spec.triplet());
+                    const auto over_it = m_overrides.find(dep.name);
+                    const bool is_overridden = over_it != m_overrides.end();
+                    if (m_graph.find(dep_spec) == m_graph.end())
+                    {
+                        if (is_overridden)
+                        {
+                            add_spec(VersionSpec{dep.name, over_it->second});
+                        }
+                        else
+                        {
+                            auto maybe_ver = m_base_provider.get_baseline_version(dep.name);
+                            if (auto* ver = maybe_ver.get())
+                            {
+                                add_spec(VersionSpec{dep.name, std::move(*ver)});
+                            }
+                        }
+                    }
+
+                    if (!is_overridden)
+                    {
+                        auto maybe_dep_ver = dep.constraint.try_get_minimum_version();
+                        if (auto* dep_ver = maybe_dep_ver.get())
+                        {
+                            add_spec(VersionSpec{dep.name, std::move(*dep_ver)});
+                        }
+                    }
+                }
+
+                return all_evaluated;
+            };
+
+            if (!frame.prefetched)
+            {
+                collect_deps(frame, true);
+            }
+
+            for (size_t i = m_prefetched_stack_size; i < m_resolve_stack.size(); ++i)
+            {
+                if (!m_resolve_stack[i].prefetched)
+                {
+                    m_resolve_stack[i].prefetched = collect_deps(m_resolve_stack[i], false);
+                }
+            }
+            m_prefetched_stack_size = m_resolve_stack.size();
+
+            if (to_prefetch.size() >= 2)
+            {
+                m_ver_provider.prefetch_ports(to_prefetch);
+            }
+        }
+
         void VersionedPackageGraph::resolve_stack(const ConstraintFrame& frame)
         {
+            prefetch_frame(frame);
             for (auto&& dep : frame.deps)
             {
                 // duplicate is_empty check avoids possibly needless batch_load_vars call
@@ -1766,6 +1863,10 @@ namespace vcpkg
             {
                 ConstraintFrame frame = std::move(m_resolve_stack.back());
                 m_resolve_stack.pop_back();
+                if (m_prefetched_stack_size > m_resolve_stack.size())
+                {
+                    m_prefetched_stack_size = m_resolve_stack.size();
+                }
                 // Frame must be passed as a local because resolve_stack() will add new elements to m_resolve_stack
                 resolve_stack(frame);
             }

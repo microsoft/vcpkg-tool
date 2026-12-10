@@ -538,6 +538,8 @@ namespace
             source.make_preferred();
             auto target = target_binary_dir / target_binary_name;
             target.make_preferred();
+            // Serialize copying binaries into `target_binary_dir` across parallel build targets invoking
+            // `z-applocal` concurrently for the same output directory so two copies do not race on `target`.
 #if defined(_WIN32)
             const auto mutant_name = "vcpkg-applocal-" + Hash::get_string_sha256(target_binary_dir);
             const MutantGuard mutant(mutant_name);

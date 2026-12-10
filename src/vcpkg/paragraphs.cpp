@@ -559,6 +559,15 @@ namespace vcpkg::Paragraphs
     {
         LoadResults ret;
         std::vector<std::string> ports = registries.get_all_reachable_port_names().value_or_exit(VCPKG_LINE_INFO);
+        struct PortToLoad
+        {
+            const RegistryImplementation* impl;
+            VersionSpec spec;
+        };
+
+        std::vector<PortToLoad> ports_to_load;
+        ports_to_load.reserve(ports.size());
+        std::map<const RegistryImplementation*, std::vector<VersionSpec>> by_registry;
         for (const auto& port_name : ports)
         {
             const auto impl = registries.registry_for_port(port_name);
@@ -573,11 +582,24 @@ namespace vcpkg::Paragraphs
             auto maybe_baseline_version = impl->get_baseline_version(port_name).value_or_exit(VCPKG_LINE_INFO);
             auto baseline_version = maybe_baseline_version.get();
             if (!baseline_version) continue; // port is attributed to this registry, but it is not in the baseline
-            auto maybe_port_entry = impl->get_port_entry(port_name);
+
+            VersionSpec spec{port_name, std::move(*baseline_version)};
+            by_registry[impl].push_back(spec);
+            ports_to_load.push_back(PortToLoad{impl, std::move(spec)});
+        }
+
+        for (const auto& entry : by_registry)
+        {
+            entry.first->prefetch_ports(entry.second);
+        }
+
+        for (const auto& item : ports_to_load)
+        {
+            auto maybe_port_entry = item.impl->get_port_entry(item.spec.port_name);
             const auto port_entry = maybe_port_entry.get();
             if (!port_entry) continue;  // port is attributed to this registry, but loading it failed
             if (!*port_entry) continue; // port is attributed to this registry, but doesn't exist in this registry
-            auto maybe_scfl = (*port_entry)->try_load_port(*baseline_version);
+            auto maybe_scfl = (*port_entry)->try_load_port(item.spec.version);
             if (const auto scfl = maybe_scfl.get())
             {
                 ret.paragraphs.push_back(std::move(*scfl));
@@ -585,7 +607,7 @@ namespace vcpkg::Paragraphs
             else
             {
                 ret.errors.emplace_back(std::piecewise_construct,
-                                        std::forward_as_tuple(port_name.data(), port_name.size()),
+                                        std::forward_as_tuple(item.spec.port_name.data(), item.spec.port_name.size()),
                                         std::forward_as_tuple(std::move(maybe_scfl).error()));
             }
         }

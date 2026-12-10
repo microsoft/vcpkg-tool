@@ -11,6 +11,7 @@
 #include <vcpkg/commands.ci-verify-versions.h>
 #include <vcpkg/paragraphs.h>
 #include <vcpkg/registries.h>
+#include <vcpkg/tools.h>
 #include <vcpkg/vcpkgcmdarguments.h>
 #include <vcpkg/vcpkgpaths.h>
 
@@ -30,16 +31,30 @@ namespace
         }
     }
 
+    struct VerifyGitTreesContext
+    {
+        Path git_exe;
+        Path dot_git;
+        Path versions_output;
+    };
+
     bool verify_git_tree(MessageSink& errors_sink,
                          MessageSink& success_sink,
-                         const VcpkgPaths& paths,
+                         const Filesystem& fs,
+                         const VerifyGitTreesContext& ctx,
                          const std::string& port_name,
                          const Path& versions_file_path,
                          const GitVersionDbEntry& version_entry)
     {
         bool success = true;
-        auto maybe_extracted_tree = paths.versions_dot_git_dir().then(
-            [&](Path&& dot_git) { return paths.git_checkout_port(port_name, version_entry.git_tree, dot_git); });
+        SinkBufferedDiagnosticContext bdc{out_sink};
+        auto maybe_extracted_tree = git_checkout_port(bdc,
+                                                      fs,
+                                                      ctx.git_exe,
+                                                      GitRepoLocator{GitRepoLocatorKind::DotGitDir, ctx.dot_git},
+                                                      ctx.versions_output,
+                                                      port_name,
+                                                      version_entry.git_tree);
         auto extracted_tree = maybe_extracted_tree.get();
         if (!extracted_tree)
         {
@@ -47,7 +62,7 @@ namespace
             errors_sink.println(Color::error,
                                 LocalizedString::from_raw(versions_file_path)
                                     .append_raw(": ")
-                                    .append(maybe_extracted_tree.error())
+                                    .append_raw(bdc.to_string())
                                     .append_raw('\n')
                                     .append_raw(NotePrefix)
                                     .append(msgWhileValidatingVersion, msg::version = version_entry.version.version));
@@ -55,7 +70,7 @@ namespace
         }
 
         auto load_result = Paragraphs::try_load_port_required(
-            paths.get_filesystem(),
+            fs,
             port_name,
             PortLocation(*extracted_tree,
                          Paragraphs::builtin_git_tree_spdx_location(version_entry.git_tree),
@@ -524,9 +539,11 @@ namespace vcpkg
         bool verbose = parsed_args.switch_on(SwitchVerbose);
         bool verify_git_trees = parsed_args.switch_on(SwitchVerifyGitTrees);
 
-        auto port_git_trees =
-            paths.get_builtin_ports_directory_trees(console_diagnostic_context).value_or_exit(VCPKG_LINE_INFO);
         auto& fs = paths.get_filesystem();
+        const auto& git_exe = paths.get_tool_path_required(Tools::GIT);
+        auto port_git_trees =
+            get_git_directory_trees(console_diagnostic_context, fs, git_exe, paths.builtin_ports_directory())
+                .value_or_exit(VCPKG_LINE_INFO);
         auto versions_database =
             load_all_git_versions_files(fs, paths.builtin_registry_versions).value_or_exit(VCPKG_LINE_INFO);
         auto baseline = get_builtin_baseline(paths).value_or_exit(VCPKG_LINE_INFO);
@@ -564,6 +581,25 @@ namespace vcpkg
             }
         }
 
+        Optional<VerifyGitTreesContext> verify_git_trees_ctx;
+        if (verify_git_trees)
+        {
+            auto maybe_dot_git = git_absolute_git_dir(
+                console_diagnostic_context,
+                fs,
+                git_exe,
+                GitRepoLocator{GitRepoLocatorKind::CurrentDirectory, paths.builtin_registry_versions});
+            if (auto* dot_git = maybe_dot_git.get())
+            {
+                verify_git_trees_ctx.emplace(
+                    VerifyGitTreesContext{git_exe, std::move(*dot_git), paths.versions_output()});
+            }
+            else
+            {
+                Checks::exit_fail(VCPKG_LINE_INFO);
+            }
+        }
+
         // We run version database checks at the end in case any of the above created new cache entries
         for (auto&& versions_cache_entry : versions_database.cache())
         {
@@ -584,13 +620,14 @@ namespace vcpkg
                 continue;
             }
 
-            if (verify_git_trees)
+            if (const auto* ctx = verify_git_trees_ctx.get())
             {
                 for (auto&& version_entry : *entries)
                 {
                     success &= verify_git_tree(errors_sink,
                                                success_sink,
-                                               paths,
+                                               fs,
+                                               *ctx,
                                                port_name,
                                                versions_cache_entry.second.versions_file_path,
                                                version_entry);
