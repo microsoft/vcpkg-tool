@@ -719,3 +719,82 @@ foreach ($entry in $expectedFiles.GetEnumerator()) {
     }
 }
 
+Write-Trace "test SHA-1 and SHA-256 Git registries sharing a fresh cache"
+Refresh-TestRoot
+New-Item -ItemType Directory -Path $env:X_VCPKG_REGISTRIES_CACHE | Out-Null
+
+$mixedRegistries = @()
+$mixedPortTrees = @{}
+foreach ($objectFormat in 'sha1', 'sha256') {
+    $registry = Join-Path $TestingRoot "registry-$objectFormat"
+    $portName = "mixed-registry-$objectFormat"
+    $reference = 'registry-test'
+    $CurrentTest = "create $objectFormat registry"
+    git @gitConfigOptions init "--object-format=$objectFormat" "--initial-branch=$reference" $registry
+    Throw-IfFailed
+
+    Push-Location $registry
+    try {
+        New-Item -ItemType Directory -Path "ports/$portName", 'versions/m-' -Force | Out-Null
+        @{ name = $portName; version = '1.0.0' } | ConvertTo-Json | Set-Content "ports/$portName/vcpkg.json"
+        'set(VCPKG_POLICY_EMPTY_PACKAGE enabled)' | Set-Content "ports/$portName/portfile.cmake"
+        git @gitConfigOptions add ports
+        Throw-IfFailed
+        git @gitConfigOptions commit -m 'Add port'
+        Throw-IfFailed
+        $portTree = git rev-parse "HEAD:ports/$portName"
+        Throw-IfFailed
+
+        @{ versions = @(@{ version = '1.0.0'; 'git-tree' = $portTree }) } |
+            ConvertTo-Json -Depth 5 | Set-Content "versions/m-/$portName.json"
+        @{ default = @{ $portName = @{ baseline = '1.0.0'; 'port-version' = 0 } } } |
+            ConvertTo-Json -Depth 5 | Set-Content 'versions/baseline.json'
+        git @gitConfigOptions add versions
+        Throw-IfFailed
+        git @gitConfigOptions commit -m 'Add versions database'
+        Throw-IfFailed
+        $baseline = git rev-parse HEAD
+        Throw-IfFailed
+    }
+    finally {
+        Pop-Location
+    }
+
+    $mixedRegistries += @{
+        kind = 'git'
+        repository = $registry
+        reference = $reference
+        baseline = $baseline
+        packages = @($portName)
+    }
+    $mixedPortTrees[$objectFormat] = $portTree
+}
+
+$mixedManifestDir = Join-Path $TestingRoot 'mixed-registry-manifest'
+New-Item -ItemType Directory -Path $mixedManifestDir | Out-Null
+@{ dependencies = @('mixed-registry-sha1', 'mixed-registry-sha256') } |
+    ConvertTo-Json | Set-Content "$mixedManifestDir/vcpkg.json"
+@{ 'default-registry' = $null; registries = $mixedRegistries } |
+    ConvertTo-Json -Depth 5 | Set-Content "$mixedManifestDir/vcpkg-configuration.json"
+
+$savedGitDefaultHash = $env:GIT_DEFAULT_HASH
+try {
+    $env:GIT_DEFAULT_HASH = 'sha256'
+    Run-Vcpkg install @commonArgs "--x-manifest-root=$mixedManifestDir" --dry-run
+    Throw-IfFailed
+}
+finally {
+    $env:GIT_DEFAULT_HASH = $savedGitDefaultHash
+}
+
+foreach ($objectFormat in 'sha1', 'sha256') {
+    $CurrentTest = "verify $objectFormat registry cache"
+    $cacheGitDir = Join-Path $env:X_VCPKG_REGISTRIES_CACHE "git-$objectFormat/.git"
+    $actualObjectFormat = git "--git-dir=$cacheGitDir" rev-parse --show-object-format
+    Throw-IfFailed
+    if ($actualObjectFormat -ne $objectFormat) {
+        throw "Expected cache '$cacheGitDir' to use $objectFormat, got '$actualObjectFormat'"
+    }
+    Require-FileExists "$env:X_VCPKG_REGISTRIES_CACHE/git-trees/$($mixedPortTrees[$objectFormat])/portfile.cmake"
+}
+
