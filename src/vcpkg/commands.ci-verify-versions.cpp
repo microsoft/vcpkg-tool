@@ -70,7 +70,7 @@ namespace
             // path, like this:
             //
             // C:\Dev\vcpkg\versions\a-\abseil.json:
-            // C:\Dev\vcpkg\buildtrees\versioning_\versions\abseil\28fa609b06eec70bb06e61891e94b94f35f7d06e\vcpkg.json:
+            // C:\Dev\vcpkg\buildtrees\versioning_\versions\28fa609b06eec70bb06e61891e94b94f35f7d06e\vcpkg.json:
             // error: $.features: mismatched type: expected a set of features note: while validating version:
             // 2020-03-03#7
             //

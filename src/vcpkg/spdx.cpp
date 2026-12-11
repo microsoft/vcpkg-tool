@@ -88,7 +88,10 @@ std::string vcpkg::create_spdx_sbom(const InstallPlanAction& action,
                 auto& gitoid_ref = external_refs.push_back(Json::Object());
                 gitoid_ref.insert(SpdxExternalReferenceCategory, SpdxExternalReferenceCategoryPersistentId);
                 gitoid_ref.insert(SpdxExternalReferenceType, SpdxExternalReferenceTypeGitoid);
-                gitoid_ref.insert(SpdxExternalReferenceLocator, fmt::format("gitoid:tree:sha1:{}", scfl.git_tree));
+                const StringLiteral hash_algorithm =
+                    scfl.git_tree.size() == 64 ? StringLiteral{"sha256"} : StringLiteral{"sha1"};
+                gitoid_ref.insert(SpdxExternalReferenceLocator,
+                                  fmt::format("gitoid:tree:{}:{}", hash_algorithm, scfl.git_tree));
             }
         }
         {

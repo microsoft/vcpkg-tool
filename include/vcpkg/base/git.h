@@ -51,6 +51,7 @@ namespace vcpkg
     bool is_git_mode(StringView sv) noexcept;
 
     bool is_git_sha(StringView sv) noexcept;
+    Optional<StringView> git_ls_remote_first_object_id(StringView output) noexcept;
 
     Optional<bool> is_shallow_clone(DiagnosticContext& context, const Path& git_exe, GitRepoLocator locator);
 
