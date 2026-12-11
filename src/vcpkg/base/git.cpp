@@ -291,6 +291,10 @@ namespace vcpkg
         return nullopt;
     }
 
+    // Extracts a single git tree object into `destination` by running `git read-tree --reset -u`
+    // against a PID-scoped temporary work-tree and temporary index file (so concurrent vcpkg
+    // processes cannot collide or modify the repository's real index), then atomically publishing
+    // the directory with `rename_or_delete`.
     bool git_extract_tree(DiagnosticContext& context,
                           const Filesystem& fs,
                           const Path& git_exe,
@@ -344,6 +348,13 @@ namespace vcpkg
         return false;
     }
 
+    // Extracts multiple git tree objects in a single `git read-tree` pass. After filtering out
+    // invalid SHAs, duplicate destinations, and already-extracted directories, 1-2 remaining trees
+    // are extracted directly with `git_extract_tree` (since the batched path requires 2 git
+    // invocations: `mktree` + `read-tree`). For 3+ remaining trees, this synthesizes a temporary
+    // parent tree via `git mktree --missing` with each requested tree as a numbered subdirectory,
+    // extracts that synthetic tree into a PID-scoped staging directory under `temp_parent`, and
+    // moves each subdirectory into its final destination via `rename_or_delete`.
     bool git_extract_trees(DiagnosticContext& context,
                            const Filesystem& fs,
                            const Path& git_exe,
@@ -376,10 +387,17 @@ namespace vcpkg
             return true;
         }
 
-        if (remaining.size() == 1)
+        if (remaining.size() <= 2)
         {
-            return git_extract_tree(
-                context, fs, git_exe, locator, remaining[0]->destination, remaining[0]->git_tree_sha);
+            bool succeeded = true;
+            for (const auto* entry : remaining)
+            {
+                if (!git_extract_tree(context, fs, git_exe, locator, entry->destination, entry->git_tree_sha))
+                {
+                    succeeded = false;
+                }
+            }
+            return succeeded;
         }
 
         std::string mktree_input;
@@ -451,7 +469,7 @@ namespace vcpkg
                                      const Filesystem& fs,
                                      const Path& git_exe,
                                      GitRepoLocator locator,
-                                     const Path& versions_output,
+                                     const Path& output_root,
                                      StringView port_name,
                                      StringView git_tree)
     {
@@ -459,7 +477,7 @@ namespace vcpkg
         //
         // Since we are checking a git tree object, all files will be checked out to the root of `work-tree`.
         // Because of that, it makes sense to use the git hash as the name for the directory.
-        auto destination = versions_output / port_name / git_tree;
+        auto destination = output_root / port_name / git_tree;
         if (fs.exists(destination, IgnoreErrors{}))
         {
             return destination;

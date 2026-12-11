@@ -1607,14 +1607,28 @@ namespace vcpkg
                 collect_deps(frame, true);
             }
 
+            size_t new_prefetched_stack_size = m_prefetched_stack_size;
+            bool advancing_boundary = true;
             for (size_t i = m_prefetched_stack_size; i < m_resolve_stack.size(); ++i)
             {
                 if (!m_resolve_stack[i].prefetched)
                 {
                     m_resolve_stack[i].prefetched = collect_deps(m_resolve_stack[i], false);
                 }
+
+                if (advancing_boundary)
+                {
+                    if (m_resolve_stack[i].prefetched)
+                    {
+                        new_prefetched_stack_size = i + 1;
+                    }
+                    else
+                    {
+                        advancing_boundary = false;
+                    }
+                }
             }
-            m_prefetched_stack_size = m_resolve_stack.size();
+            m_prefetched_stack_size = new_prefetched_stack_size;
 
             if (to_prefetch.size() >= 2)
             {

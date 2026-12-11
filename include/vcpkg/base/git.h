@@ -135,11 +135,15 @@ namespace vcpkg
                            const Path& temp_parent,
                            View<GitTreeExtraction> trees);
 
+    // Extracts a port's git tree into `<output_root>/<port_name>/<git_tree>`, reusing an existing
+    // directory if already present and reporting port-specific context on failure. Unlike
+    // `git_extract_tree`, this owns the `<port_name>/<git_tree>` cache layout, existence check,
+    // and port checkout diagnostic note.
     Optional<Path> git_checkout_port(DiagnosticContext& context,
                                      const Filesystem& fs,
                                      const Path& git_exe,
                                      GitRepoLocator locator,
-                                     const Path& versions_output,
+                                     const Path& output_root,
                                      StringView port_name,
                                      StringView git_tree);
 

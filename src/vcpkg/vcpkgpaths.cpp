@@ -701,9 +701,10 @@ namespace vcpkg
     {
         if (auto git_tool_path = get_tool_path(context, Tools::GIT))
         {
+            // Intentionally use `--git-dir=<root>/.git` rather than `-C <root>` so non-git/ZIP
+            // copies of vcpkg do not pick up an enclosing ancestor repository or stray `GIT_DIR`.
             auto cmd = Command(*git_tool_path)
-                           .string_arg("-C")
-                           .string_arg(root)
+                           .string_arg(Strings::concat("--git-dir=", root / ".git"))
                            .string_arg("-c")
                            .string_arg("core.autocrlf=false")
                            .string_arg("show")
@@ -799,7 +800,7 @@ namespace vcpkg
     {
         if (is_shallow_clone(null_diagnostic_context,
                              get_tool_path_required(Tools::GIT),
-                             GitRepoLocator{GitRepoLocatorKind::CurrentDirectory, this->root})
+                             GitRepoLocator{GitRepoLocatorKind::DotGitDir, this->root / ".git"})
                 .value_or(false))
         {
             return LocalizedString::from_raw(

@@ -2033,6 +2033,66 @@ TEST_CASE ("version install prefetch does not repeat pending versions", "[versio
     REQUIRE(seen.size() == 8);
 }
 
+TEST_CASE ("version install prefetch batches conditional dependencies after vars load", "[versionplan]")
+{
+    using namespace PlatformExpression;
+    const auto non_linux_expr =
+        parse_platform_expression("!linux", MultipleBinaryOperators::Deny).value_or_exit(VCPKG_LINE_INFO);
+
+    MockBaselineProvider bp;
+    MockVersionedPortfileProvider vp;
+    std::vector<Dependency> root_deps;
+
+    for (int i = 0; i < 2; ++i)
+    {
+        auto parent = "cond-parent-" + std::to_string(i);
+        auto leaf = "cond-leaf-" + std::to_string(i);
+        bp.v[parent] = {"1", 0};
+        bp.v[leaf] = {"1", 0};
+        vp.emplace(std::string(leaf), {"1", 0}, VersionScheme::Relaxed);
+        Dependency cond_dep{leaf};
+        cond_dep.platform = non_linux_expr;
+        vp.emplace(std::string(parent), {"1", 0}, VersionScheme::Relaxed)
+            .source_control_file->core_paragraph->dependencies.push_back(std::move(cond_dep));
+        root_deps.push_back(Dependency{parent});
+    }
+
+    bp.v["uncond-parent"] = {"1", 0};
+    bp.v["uncond-leaf"] = {"1", 0};
+    vp.emplace("uncond-leaf", {"1", 0}, VersionScheme::Relaxed);
+    vp.emplace("uncond-parent", {"1", 0}, VersionScheme::Relaxed)
+        .source_control_file->core_paragraph->dependencies.push_back(Dependency{"uncond-leaf"});
+    root_deps.push_back(Dependency{"uncond-parent"});
+
+    MockCMakeVarProvider var_provider;
+    auto install_plan = create_versioned_install_plan(vp, bp, var_provider, root_deps, {}, toplevel_spec())
+                            .value_or_exit(VCPKG_LINE_INFO);
+    REQUIRE(install_plan.size() == 6);
+
+    std::unordered_set<VersionSpec, VersionSpecHasher> seen;
+    bool batched_conditional_leaves = false;
+    for (const auto& batch : vp.prefetch_batches)
+    {
+        REQUIRE(batch.size() >= 2);
+        bool has_cond_0 = false;
+        bool has_cond_1 = false;
+        for (const auto& spec : batch)
+        {
+            CHECK(seen.insert(spec).second);
+            if (spec.port_name == "cond-leaf-0") has_cond_0 = true;
+            if (spec.port_name == "cond-leaf-1") has_cond_1 = true;
+        }
+        if (has_cond_0 && has_cond_1)
+        {
+            batched_conditional_leaves = true;
+        }
+    }
+
+    CHECK(batched_conditional_leaves);
+    CHECK(seen.count(VersionSpec{"cond-leaf-0", Version{"1", 0}}) == 1);
+    CHECK(seen.count(VersionSpec{"cond-leaf-1", Version{"1", 0}}) == 1);
+}
+
 static auto create_versioned_install_plan(MockVersionedPortfileProvider& vp,
                                           MockBaselineProvider& bp,
                                           std::vector<Dependency> deps,
