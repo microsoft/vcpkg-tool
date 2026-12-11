@@ -1192,24 +1192,17 @@ namespace vcpkg
                 return LocalizedString::from_raw(bdc.to_string());
             }
 
-            Strings::inplace_trim(*ls_remote_output);
-            const auto tab = std::find(ls_remote_output->begin(), ls_remote_output->end(), '\t');
-            if (tab == ls_remote_output->end())
+            const auto maybe_remote_sha = git_ls_remote_first_object_id(*ls_remote_output);
+            if (const auto* remote_sha = maybe_remote_sha.get())
+            {
+                object_format = registries_object_format_from_sha(*remote_sha);
+            }
+            else
             {
                 bdc.report_error_with_log(
                     *ls_remote_output, msgGitUnexpectedCommandOutputCmd, msg::command_line = ls_remote.command_line());
                 return LocalizedString::from_raw(bdc.to_string());
             }
-
-            const StringView remote_sha{ls_remote_output->data(), static_cast<size_t>(tab - ls_remote_output->begin())};
-            if (!is_git_sha(remote_sha))
-            {
-                bdc.report_error_with_log(
-                    *ls_remote_output, msgGitUnexpectedCommandOutputCmd, msg::command_line = ls_remote.command_line());
-                return LocalizedString::from_raw(bdc.to_string());
-            }
-
-            object_format = registries_object_format_from_sha(remote_sha);
         }
 
         const auto& work_tree = object_format == RegistriesObjectFormat::Sha256

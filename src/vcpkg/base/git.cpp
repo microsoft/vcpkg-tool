@@ -121,6 +121,30 @@ namespace vcpkg
                });
     }
 
+    Optional<StringView> git_ls_remote_first_object_id(StringView output) noexcept
+    {
+        // Captured stderr can contain warnings before or between ref lines.
+        const auto last = output.end();
+        for (auto first = output.begin(); first != last;)
+        {
+            const auto line_end = std::find(first, last, '\n');
+            const auto ref_end = line_end != first && line_end[-1] == '\r' ? line_end - 1 : line_end;
+            const auto tab = std::find(first, ref_end, '\t');
+            if (tab != ref_end && tab + 1 != ref_end)
+            {
+                const StringView object_id{first, tab};
+                if (is_git_sha(object_id))
+                {
+                    return object_id;
+                }
+            }
+
+            first = line_end == last ? last : line_end + 1;
+        }
+
+        return nullopt;
+    }
+
     Optional<bool> is_shallow_clone(DiagnosticContext& context, const Path& git_exe, GitRepoLocator locator)
     {
         // --is-shallow-repository is not present in git 2.7.4, but in that case git just prints
@@ -398,8 +422,8 @@ namespace vcpkg
 
         first = old_sha_end + 1;
         const auto sha_size = old_sha.size();
-        // the new sha, a space, and the status
-        if (static_cast<size_t>(last - first) < sha_size + 2 || first[sha_size] != ' ')
+        // The new object ID, a space, the status, and at least its delimiter.
+        if (static_cast<size_t>(last - first) < sha_size + 3 || first[sha_size] != ' ')
         {
             return nullptr;
         }

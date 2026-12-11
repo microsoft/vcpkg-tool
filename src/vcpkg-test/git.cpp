@@ -249,6 +249,21 @@ TEST_CASE ("parse_git_diff_tree_line_sha256", "[git]")
         "b803c06aa6827aea93ef945b70b8e27b1765c5c5 M\0f1\0";
     std::vector<GitDiffTreeLine> test_out;
     REQUIRE(!parse_git_diff_tree_line(test_out, mixed_lengths.begin(), mixed_lengths.end()));
+
+    auto status_end = std::find(test_data.begin(), test_data.end(), '\0');
+    REQUIRE(status_end != test_data.end());
+    CHECK(parse_git_diff_tree_line(test_out, test_data.begin(), status_end) == nullptr);
+    CHECK(test_out.empty());
+}
+
+TEST_CASE ("git_ls_remote_first_object_id ignores diagnostics", "[git]")
+{
+    CHECK(git_ls_remote_first_object_id("warning: redirecting to another URL\r\n"
+                                        "f8625e43f9e04f24291f77cdbe4c71b3c2a3b0003f60419b3ed06a058d766c8b\tHEAD\r\n")
+              .value_or_exit(VCPKG_LINE_INFO) == "f8625e43f9e04f24291f77cdbe4c71b3c2a3b0003f60419b3ed06a058d766c8b");
+    CHECK(git_ls_remote_first_object_id("warning:\tno HEAD\nb803c06aa6827aea93ef945b70b8e27b1765c5c5\trefs/heads/main")
+              .value_or_exit(VCPKG_LINE_INFO) == "b803c06aa6827aea93ef945b70b8e27b1765c5c5");
+    CHECK(!git_ls_remote_first_object_id("b803c06aa6827aea93ef945b70b8e27b1765c5c5\t\r\nwarning: no refs\n"));
 }
 
 TEST_CASE ("is_git_sha", "[git]")
