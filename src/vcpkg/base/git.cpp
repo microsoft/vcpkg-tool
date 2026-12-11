@@ -115,7 +115,8 @@ namespace vcpkg
 
     bool is_git_sha(StringView sv) noexcept
     {
-        return sv.size() == 40 && std::all_of(sv.begin(), sv.end(), [](char ch) noexcept {
+        // 40 characters for SHA-1 repositories, 64 for SHA-256 repositories
+        return (sv.size() == 40 || sv.size() == 64) && std::all_of(sv.begin(), sv.end(), [](char ch) noexcept {
                    return ('0' <= ch && ch <= '9') || ('a' <= ch && ch <= 'f');
                });
     }
@@ -348,9 +349,9 @@ namespace vcpkg
         // 3. space.
         // 4. mode for "dst"; 000000 if deletion or unmerged.
         // 5. a space.
-        // 6. sha1 for "src"; 0{40} if creation or unmerged.
+        // 6. object name for "src"; all zeros if creation or unmerged.
         // 7. a space.
-        // 8. sha1 for "dst"; 0{40} if deletion, unmerged or "work tree out of sync with the index".
+        // 8. object name for "dst"; all zeros if deletion, unmerged or "work tree out of sync with the index".
         // 9. a space.
         // 10. status, followed by optional "score" number.
         // 11. a tab or a NUL when -z option is used.
@@ -358,11 +359,12 @@ namespace vcpkg
         // 13. a tab or a NUL when -z option is used; only exists for C or R.
         // 14. path for "dst"; only exists for C or R.
         // 15. an LF or a NUL when -z option is used, to terminate the record.
+        //
+        // Object names are 40 hex characters in SHA-1 repositories and 64 in SHA-256 repositories.
 
         first = std::find(first, last, ':');
         static constexpr ptrdiff_t minimum_prefix_size = 1 + 7 + 7 + 41 + 41 + 2;
-        if ((last - first) < minimum_prefix_size || first[0] != ':' || first[7] != ' ' || first[14] != ' ' ||
-            first[55] != ' ' || first[96] != ' ')
+        if ((last - first) < minimum_prefix_size || first[0] != ':' || first[7] != ' ' || first[14] != ' ')
         {
             return nullptr;
         }
@@ -382,20 +384,33 @@ namespace vcpkg
         }
 
         first += 7;
-        StringView old_sha{first, 40};
+        const auto old_sha_end = std::find(first, last, ' ');
+        if (old_sha_end == last)
+        {
+            return nullptr;
+        }
+
+        StringView old_sha{first, old_sha_end};
         if (!is_git_sha(old_sha))
         {
             return nullptr;
         }
 
-        first += 41;
-        StringView new_sha{first, 40};
+        first = old_sha_end + 1;
+        const auto sha_size = old_sha.size();
+        // the new sha, a space, and the status
+        if (static_cast<size_t>(last - first) < sha_size + 2 || first[sha_size] != ' ')
+        {
+            return nullptr;
+        }
+
+        StringView new_sha{first, sha_size};
         if (!is_git_sha(new_sha))
         {
             return nullptr;
         }
 
-        first += 41;
+        first += sha_size + 1;
         bool has_second_file;
         GitDiffTreeLineKind kind;
         switch (*first)
