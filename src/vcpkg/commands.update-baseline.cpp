@@ -272,7 +272,8 @@ namespace
             {
                 const StringView repo = reg.kind == JsonIdGit ? StringView(reg.repo.value_or_exit(VCPKG_LINE_INFO))
                                                               : StringView(builtin_registry_git_url);
-                const StringView reference = reg.reference.value_or("HEAD");
+                const auto* ref_ptr = reg.reference.get();
+                const StringView reference = ref_ptr ? StringView(*ref_ptr) : StringView("HEAD");
                 auto key = RemoteRegistryTrackingRef::from_repo_and_reference(paths.get_filesystem(), repo, reference);
                 if (auto* cached = Util::lookup_value(git_baselines, key))
                 {
