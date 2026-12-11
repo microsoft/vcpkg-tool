@@ -701,37 +701,23 @@ namespace vcpkg
     {
         if (kind == JsonIdGit)
         {
-            auto maybe_sha = get_baseline_from_git_repo(
+            out = get_baseline_from_git_repo(
                 context, paths, repo.value_or_exit(VCPKG_LINE_INFO), reference.value_or("HEAD"));
-            if (auto* p = maybe_sha.get())
-            {
-                out.emplace(std::move(*p));
-                return true;
-            }
-
-            return false;
+            return out.has_value();
         }
 
         if (kind == JsonIdBuiltin)
         {
             if (paths.use_git_default_registry())
             {
-                auto maybe_sha =
-                    get_baseline_from_git_repo(context, paths, builtin_registry_git_url, reference.value_or("HEAD"));
-                if (auto* p = maybe_sha.get())
-                {
-                    out.emplace(std::move(*p));
-                    return true;
-                }
-
-                return false;
+                out = get_baseline_from_git_repo(context, paths, builtin_registry_git_url, reference.value_or("HEAD"));
+                return out.has_value();
             }
 
             // use the vcpkg git repository sha from the user's machine
-            auto maybe_sha = paths.get_current_git_sha(context);
-            if (auto* p = maybe_sha.get())
+            out = paths.get_current_git_sha(context);
+            if (out.has_value())
             {
-                out.emplace(std::move(*p));
                 return true;
             }
 

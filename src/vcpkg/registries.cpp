@@ -120,10 +120,8 @@ namespace
 
         if (out_commit && tracking_ref)
         {
-            auto maybe_commit = vcpkg::git_rev_parse(context,
-                                                     git_exe,
-                                                     GitRepoLocator{GitRepoLocatorKind::DotGitDir, dot_git_dir},
-                                                     tracking_ref->ref_name);
+            auto maybe_commit = vcpkg::git_rev_parse(
+                context, git_exe, GitRepoLocator{GitRepoLocatorKind::DotGitDir, dot_git_dir}, tracking_ref->ref_name);
             if (auto* commit = maybe_commit.get())
             {
                 *out_commit = std::move(*commit);
