@@ -1426,6 +1426,9 @@ namespace vcpkg
             auto features = get_manifest_features(options, manifest_core, var_provider, toplevel, host_triplet);
 
             auto dependencies = get_manifest_dependencies(*manifest_scf, features);
+            // Only warned about by get_manifest_dependencies, undeclared features are not installed
+            Util::erase_remove_if(features,
+                                  [&](const std::string& feature) { return !manifest_scf->find_feature(feature); });
 
             const bool add_builtin_ports_directory_as_overlay =
                 registry_set->is_default_builtin_registry() && !paths.use_git_default_registry();
@@ -1452,8 +1455,18 @@ namespace vcpkg
                                           .value_or_exit(VCPKG_LINE_INFO);
 
             // If the manifest refers to itself, it will be added to the install plan.
+            for (auto&& action : install_plan.install_actions)
+            {
+                if (action.spec == toplevel)
+                {
+                    Util::Vectors::append(features, action.feature_list);
+                }
+            }
+
             Util::erase_remove_if(install_plan.install_actions,
                                   [&toplevel](auto&& action) { return action.spec == toplevel; });
+            Util::erase_remove_if(features, [](const std::string& feature) { return feature == FeatureNameCore; });
+            Util::sort_unique_erase(features);
 
             install_plan.print_unsupported_warnings();
             Optional<Path> pkgsconfig;
@@ -1475,6 +1488,7 @@ namespace vcpkg
                                               dry_run ? DryRun::Yes : DryRun::No,
                                               print_cmake_usage ? PrintUsage::Yes : PrintUsage::No,
                                               pkgsconfig,
+                                              std::move(features),
                                               true,
                                               skip_install_if_cached);
         }
