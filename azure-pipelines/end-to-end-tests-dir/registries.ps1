@@ -709,7 +709,7 @@ if ($promisorDelta -gt 4) {
     throw "Promisor fetches grew with file count: delta=$promisorDelta for $($expectedFiles.Count) files"
 }
 
-$extractedTreeDir = Join-Path $buildtreesRoot "versioning_/versions/tree0-test-port/$v1GitTree"
+$extractedTreeDir = Join-Path $buildtreesRoot "versioning_/versions/$v1GitTree"
 foreach ($entry in $expectedFiles.GetEnumerator()) {
     $extractedFile = Join-Path $extractedTreeDir $entry.Key
     Require-FileExists $extractedFile

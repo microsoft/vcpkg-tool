@@ -1073,10 +1073,12 @@ namespace vcpkg
         /* Check out a git tree into the versioned port recipes folder
          *
          * Since we are checking a git tree object, all files will be checked out to the root of `work-tree`.
-         * Because of that, it makes sense to use the git hash as the name for the directory.
+         * Because of that, it makes sense to use the git hash as the name for the directory. Tree hashes identify
+         * content, so the directory is not qualified by port name; this matches the remote registry `git-trees`
+         * layout. SHA-1 and SHA-256 trees have different lengths, so they cannot collide.
          */
         const Filesystem& fs = get_filesystem();
-        auto destination = this->versions_output() / port_name / git_tree;
+        auto destination = this->versions_output() / git_tree;
         if (fs.exists(destination, IgnoreErrors{}))
         {
             return destination;
