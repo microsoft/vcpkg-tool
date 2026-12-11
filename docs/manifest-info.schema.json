@@ -6,6 +6,13 @@
     "manifest-path": {
       "description": "Identifies the path of the vcpkg manifest file that produced this installed tree.",
       "type": "string"
+    },
+    "features": {
+      "description": "Identifies the manifest features resolved for this installed tree.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "additionalProperties": true,

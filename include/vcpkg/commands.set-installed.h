@@ -14,6 +14,8 @@
 #include <vcpkg/fwd/vcpkgpaths.h>
 
 #include <set>
+#include <string>
+#include <vector>
 
 namespace vcpkg
 {
@@ -45,6 +47,7 @@ namespace vcpkg
                                            DryRun dry_run,
                                            PrintUsage print_usage,
                                            const Optional<Path>& maybe_pkgconfig,
+                                           const Optional<std::vector<std::string>>& maybe_manifest_features,
                                            bool include_manifest_in_github_issue,
                                            bool skip_install_if_cached);
     void command_set_installed_and_exit(const VcpkgCmdArguments& args,

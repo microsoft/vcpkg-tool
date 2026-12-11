@@ -201,6 +201,7 @@ namespace vcpkg
                                            DryRun dry_run,
                                            PrintUsage print_usage,
                                            const Optional<Path>& maybe_pkgconfig,
+                                           const Optional<std::vector<std::string>>& maybe_manifest_features,
                                            bool include_manifest_in_github_issue,
                                            bool skip_install_if_cached)
     {
@@ -343,6 +344,15 @@ namespace vcpkg
             // See docs/manifest-info.schema.json
             Json::Object manifest_info;
             manifest_info.insert("manifest-path", Json::Value::string(manifest->path));
+            if (auto manifest_features = maybe_manifest_features.get())
+            {
+                auto& features = manifest_info.insert(JsonIdFeatures, Json::Array());
+                for (auto&& feature : *manifest_features)
+                {
+                    features.push_back(feature);
+                }
+            }
+
             fs.write_contents(installed_paths->manifest_info_path(), Json::stringify(manifest_info), VCPKG_LINE_INFO);
         }
 
@@ -427,6 +437,7 @@ namespace vcpkg
                                           options.switch_on(SwitchDryRun) ? DryRun::Yes : DryRun::No,
                                           options.switch_on(SwitchNoPrintUsage) ? PrintUsage::No : PrintUsage::Yes,
                                           pkgsconfig,
+                                          nullopt,
                                           false,
                                           skip_install_if_cached);
     }
