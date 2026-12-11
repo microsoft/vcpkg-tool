@@ -1494,6 +1494,16 @@ DECLARE_MESSAGE(
     "",
     "The git registry \"{url}\" must have a \"baseline\" field that is a valid git commit SHA (40 or 64 hexadecimal "
     "characters).\nTo use the current latest versions, set baseline to that repo's HEAD, \"{commit_sha}\".")
+DECLARE_MESSAGE(GitRegistryMaybeSha256RequiresNewerGit,
+                (msg::path, msg::version),
+                "",
+                "if this registry uses SHA-256 objects, it requires git 2.29 or later. The git at {path} is version "
+                "{version}.")
+DECLARE_MESSAGE(GitRegistrySha256RequiresNewerGit,
+                (msg::url, msg::path, msg::version),
+                "",
+                "The git registry \"{url}\" uses SHA-256 objects, which require git 2.29 or later. The git at {path} "
+                "is version {version}.")
 DECLARE_MESSAGE(GitUnexpectedCommandOutputCmd,
                 (msg::command_line),
                 "",
