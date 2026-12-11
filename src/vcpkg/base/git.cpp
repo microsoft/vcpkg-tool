@@ -1,6 +1,7 @@
 #include <vcpkg/base/files.h>
 #include <vcpkg/base/fmt.h>
 #include <vcpkg/base/git.h>
+#include <vcpkg/base/hash.h>
 #include <vcpkg/base/messages.h>
 #include <vcpkg/base/parse.h>
 #include <vcpkg/base/strings.h>
@@ -572,5 +573,66 @@ namespace vcpkg
         }
 
         return false;
+    }
+
+    bool is_local_git_repository(StringView repo) noexcept
+    {
+        if (Strings::search(repo, "://") != repo.end())
+        {
+            return false;
+        }
+
+        // SCP-like syntax ([user@]host:path) has ':' before any path separator,
+        // except for Windows drive prefixes (e.g. C:\..., C:/..., C:...).
+        for (size_t i = 0; i < repo.size(); ++i)
+        {
+            const char ch = repo[i];
+            if (ch == '/'
+#if defined(_WIN32)
+                || ch == '\\'
+#endif
+            )
+            {
+                return true;
+            }
+
+            if (ch == ':')
+            {
+#if defined(_WIN32)
+                if (i == 1 && ParserBase::is_icase_alpha(repo[0]))
+                {
+                    return true;
+                }
+#endif
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    RemoteRegistryTrackingRef RemoteRegistryTrackingRef::from_repo_and_reference(const ReadOnlyFilesystem& fs,
+                                                                                 StringView repo,
+                                                                                 StringView reference)
+    {
+        Path resolved_repo;
+        StringView repo_key = repo;
+        if (is_local_git_repository(repo))
+        {
+            Path repo_path(repo);
+            if (repo_path.is_relative())
+            {
+                std::error_code ec;
+                auto abs_path = fs.absolute(repo_path, ec);
+                if (!ec)
+                {
+                    resolved_repo = abs_path.lexically_normal();
+                    repo_key = resolved_repo;
+                }
+            }
+        }
+
+        return RemoteRegistryTrackingRef{
+            fmt::format("refs/vcpkg/{}", Hash::get_string_sha256(fmt::format("{}{}{}", repo_key, '\0', reference)))};
     }
 }

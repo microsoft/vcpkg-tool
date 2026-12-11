@@ -452,17 +452,6 @@ namespace
         return fs.current_path(VCPKG_LINE_INFO);
 #endif
     }
-
-    struct RemoteRegistryTrackingRef
-    {
-        std::string ref_name;
-
-        static RemoteRegistryTrackingRef from_repo_and_reference(StringView repo, StringView reference)
-        {
-            return RemoteRegistryTrackingRef{
-                fmt::format("refs/vcpkg/{}", Hash::get_string_sha256(fmt::format("{}{}{}", repo, '\0', reference)))};
-        }
-    };
 } // unnamed namespace
 
 namespace vcpkg
@@ -969,7 +958,7 @@ namespace vcpkg
             return LocalizedString::from_raw(bdc.to_string());
         }
 
-        const auto tracking_ref = RemoteRegistryTrackingRef::from_repo_and_reference(repo, reference);
+        const auto tracking_ref = RemoteRegistryTrackingRef::from_repo_and_reference(fs, repo, reference);
         auto fetch_git_ref = base_cmd;
         fetch_git_ref.string_arg("fetch")
             .string_arg("--update-shallow")
@@ -1012,7 +1001,7 @@ namespace vcpkg
             return nullopt;
         }
 
-        const auto tracking_ref = RemoteRegistryTrackingRef::from_repo_and_reference(repo, reference);
+        const auto tracking_ref = RemoteRegistryTrackingRef::from_repo_and_reference(fs, repo, reference);
         const auto& work_tree = m_pimpl->m_registries_work_tree_dir;
         auto cmd = git_cmd_builder(*git_tool_path, dot_git_dir, work_tree);
         cmd.string_arg("rev-parse").string_arg("--verify").string_arg("--quiet").string_arg(tracking_ref.ref_name);

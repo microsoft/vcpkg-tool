@@ -48,6 +48,30 @@ namespace vcpkg
         friend bool operator!=(const GitDiffTreeLine& lhs, const GitDiffTreeLine& rhs) noexcept;
     };
 
+    struct RemoteRegistryTrackingRef
+    {
+        std::string ref_name;
+
+        static RemoteRegistryTrackingRef from_repo_and_reference(const ReadOnlyFilesystem& fs,
+                                                                 StringView repo,
+                                                                 StringView reference);
+
+        friend bool operator==(const RemoteRegistryTrackingRef& lhs, const RemoteRegistryTrackingRef& rhs) noexcept
+        {
+            return lhs.ref_name == rhs.ref_name;
+        }
+        friend bool operator!=(const RemoteRegistryTrackingRef& lhs, const RemoteRegistryTrackingRef& rhs) noexcept
+        {
+            return lhs.ref_name != rhs.ref_name;
+        }
+        friend bool operator<(const RemoteRegistryTrackingRef& lhs, const RemoteRegistryTrackingRef& rhs) noexcept
+        {
+            return lhs.ref_name < rhs.ref_name;
+        }
+    };
+
+    bool is_local_git_repository(StringView repo) noexcept;
+
     bool is_git_mode(StringView sv) noexcept;
 
     bool is_git_sha(StringView sv) noexcept;

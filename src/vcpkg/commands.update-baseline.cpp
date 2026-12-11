@@ -1,5 +1,6 @@
 #include <vcpkg/base/contractual-constants.h>
 #include <vcpkg/base/files.h>
+#include <vcpkg/base/git.h>
 #include <vcpkg/base/messages.h>
 #include <vcpkg/base/util.h>
 
@@ -10,6 +11,7 @@
 #include <vcpkg/dependencies.h>
 #include <vcpkg/installeddatabase.h>
 #include <vcpkg/portfileprovider.h>
+#include <vcpkg/registries.h>
 #include <vcpkg/sourceparagraph.h>
 #include <vcpkg/triplet.h>
 #include <vcpkg/vcpkgcmdarguments.h>
@@ -260,10 +262,35 @@ namespace
         }
     }
 
-    void update_baseline_in_config(const VcpkgPaths& paths, RegistryConfig& reg)
+    struct UpdateBaselineCache
+    {
+        std::map<RemoteRegistryTrackingRef, ExpectedL<Optional<std::string>>> git_baselines;
+
+        ExpectedL<Optional<std::string>> get_latest_baseline(const VcpkgPaths& paths, const RegistryConfig& reg)
+        {
+            if (reg.kind == JsonIdGit || (reg.kind == JsonIdBuiltin && paths.use_git_default_registry()))
+            {
+                const StringView repo = reg.kind == JsonIdGit ? StringView(reg.repo.value_or_exit(VCPKG_LINE_INFO))
+                                                              : StringView(builtin_registry_git_url);
+                const StringView reference = reg.reference.value_or("HEAD");
+                auto key = RemoteRegistryTrackingRef::from_repo_and_reference(paths.get_filesystem(), repo, reference);
+                if (auto* cached = Util::lookup_value(git_baselines, key))
+                {
+                    return *cached;
+                }
+
+                auto result = reg.get_latest_baseline(paths);
+                return git_baselines.emplace(std::move(key), std::move(result)).first->second;
+            }
+
+            return reg.get_latest_baseline(paths);
+        }
+    };
+
+    void update_baseline_in_config(const VcpkgPaths& paths, RegistryConfig& reg, UpdateBaselineCache& cache)
     {
         auto url = reg.pretty_location();
-        auto new_baseline_res = reg.get_latest_baseline(paths);
+        auto new_baseline_res = cache.get_latest_baseline(paths, reg);
 
         if (auto new_baseline = new_baseline_res.get())
         {
@@ -413,6 +440,8 @@ namespace vcpkg
             Checks::exit_success(VCPKG_LINE_INFO);
         }
 
+        UpdateBaselineCache baseline_cache;
+
         if (has_builtin_baseline || add_builtin_baseline)
         {
             // remove default_reg, since that's filled in with the builtin-baseline
@@ -425,7 +454,7 @@ namespace vcpkg
                 synthesized_registry.baseline = p->string(VCPKG_LINE_INFO).to_string();
             }
 
-            update_baseline_in_config(paths, synthesized_registry);
+            update_baseline_in_config(paths, synthesized_registry, baseline_cache);
 
             if (auto p = synthesized_registry.baseline.get())
             {
@@ -435,12 +464,12 @@ namespace vcpkg
 
         if (auto default_reg = configuration.config.default_reg.get())
         {
-            update_baseline_in_config(paths, *default_reg);
+            update_baseline_in_config(paths, *default_reg, baseline_cache);
         }
 
         for (auto& reg : configuration.config.registries)
         {
-            update_baseline_in_config(paths, reg);
+            update_baseline_in_config(paths, reg, baseline_cache);
         }
 
         switch (configuration.source)
