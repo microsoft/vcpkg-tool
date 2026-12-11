@@ -572,10 +572,11 @@ namespace
                     format_filesystem_call_error(ec, "copy_file", {source, target, "CopyOptions::update_existing"}));
             }
 
+            // log the deployed copy, not the installed original: MSBuild's clean deletes every path in the write tlog
 #if defined(_WIN32)
             if (m_tlog_file)
             {
-                const auto as_utf16 = Strings::to_utf16(source);
+                const auto as_utf16 = Strings::to_utf16(target);
                 Checks::check_exit(VCPKG_LINE_INFO,
                                    m_tlog_file.write(as_utf16.data(), sizeof(wchar_t), as_utf16.size()) ==
                                        as_utf16.size());
@@ -586,7 +587,7 @@ namespace
 
             if (m_copied_files_log)
             {
-                const auto& native = source.native();
+                const auto& native = target.native();
                 Checks::check_exit(VCPKG_LINE_INFO,
                                    m_copied_files_log.write(native.c_str(), 1, native.size()) == native.size());
                 Checks::check_exit(VCPKG_LINE_INFO, m_copied_files_log.put('\n') == '\n');
