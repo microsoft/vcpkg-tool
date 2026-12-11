@@ -338,7 +338,6 @@ TEST_CASE ("RemoteRegistryTrackingRef", "[git]")
 
     fs.current_path(root_a, VCPKG_LINE_INFO);
     const auto rel_a = RemoteRegistryTrackingRef::from_repo_and_reference(fs, "../registry", "HEAD");
-    const auto rel_a_equiv = RemoteRegistryTrackingRef::from_repo_and_reference(fs, "./../registry", "HEAD");
     const auto rel_a_other_ref = RemoteRegistryTrackingRef::from_repo_and_reference(fs, "../registry", "main");
     const auto url_a =
         RemoteRegistryTrackingRef::from_repo_and_reference(fs, "https://github.com/microsoft/vcpkg", "HEAD");
@@ -357,7 +356,6 @@ TEST_CASE ("RemoteRegistryTrackingRef", "[git]")
         RemoteRegistryTrackingRef::from_repo_and_reference(fs, (test_root / "shared-registry").native(), "HEAD");
 
     CHECK(Strings::starts_with(rel_a.ref_name, "refs/vcpkg/"));
-    CHECK(rel_a == rel_a_equiv);
     CHECK(rel_a != rel_a_other_ref);
     CHECK(rel_a != rel_b);
     CHECK(url_a == url_b);

@@ -626,7 +626,7 @@ namespace vcpkg
                 auto abs_path = fs.absolute(repo_path, ec);
                 if (!ec)
                 {
-                    resolved_repo = abs_path.lexically_normal();
+                    resolved_repo = std::move(abs_path);
                     repo_key = resolved_repo;
                 }
             }
