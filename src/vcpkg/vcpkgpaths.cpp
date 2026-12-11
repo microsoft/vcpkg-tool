@@ -287,7 +287,6 @@ namespace
         Lazy<ToolsetsInformation> toolsets;
         Lazy<std::map<std::string, std::string>> cmake_script_hashes;
         Lazy<std::string> ports_cmake_hash;
-        Optional<vcpkg::LockFile> m_installed_lock;
     };
 
     Path compute_registries_cache_root(const ReadOnlyFilesystem& fs, const VcpkgCmdArguments& args)
@@ -454,86 +453,16 @@ namespace
 #endif
     }
 
-    LockFile::LockDataType lockdata_from_json_object(const Json::Object& obj)
+    struct RemoteRegistryTrackingRef
     {
-        LockFile::LockDataType ret;
-        for (auto&& repo_to_ref_info_value : obj)
+        std::string ref_name;
+
+        static RemoteRegistryTrackingRef from_repo_and_reference(StringView repo, StringView reference)
         {
-            auto repo = repo_to_ref_info_value.first;
-            const auto& ref_info_value = repo_to_ref_info_value.second;
-            if (auto ref_info_value_object = ref_info_value.maybe_object())
-            {
-                for (auto&& reference_to_commit : *ref_info_value_object)
-                {
-                    auto reference = reference_to_commit.first;
-                    const auto& commit = reference_to_commit.second;
-                    if (auto commit_string = commit.maybe_string())
-                    {
-                        if (!is_git_sha(*commit_string))
-                        {
-                            Debug::print("Lockfile value for key '", reference, "' was not a commit sha\n");
-                            return ret;
-                        }
-
-                        ret.emplace(repo.to_string(), LockFile::EntryData{reference.to_string(), *commit_string, true});
-                        continue;
-                    }
-
-                    Debug::print("Lockfile value for key '", reference, "' was not a string\n");
-                    return ret;
-                }
-            }
-            else
-            {
-                Debug::print("Lockfile value for key '", repo, "' was not an object\n");
-                return ret;
-            }
+            return RemoteRegistryTrackingRef{
+                fmt::format("refs/vcpkg/{}", Hash::get_string_sha256(fmt::format("{}{}{}", repo, '\0', reference)))};
         }
-        return ret;
-    }
-
-    Json::Object lockdata_to_json_object(const LockFile::LockDataType& lockdata)
-    {
-        Json::Object obj;
-        for (auto it = lockdata.begin(); it != lockdata.end();)
-        {
-            const auto& repo = it->first;
-            auto repo_info_range = lockdata.equal_range(repo);
-
-            Json::Object repo_info;
-            for (auto repo_it = repo_info_range.first; repo_it != repo_info_range.second; ++repo_it)
-            {
-                repo_info.insert(repo_it->second.reference, Json::Value::string(repo_it->second.commit_id));
-            }
-            repo_info.sort_keys();
-            obj.insert(repo, std::move(repo_info));
-            it = repo_info_range.second;
-        }
-
-        return obj;
-    }
-
-    vcpkg::LockFile load_lockfile(const ReadOnlyFilesystem& fs, const Path& p)
-    {
-        vcpkg::LockFile ret;
-        std::error_code ec;
-        auto lockfile_disk_contents = fs.read_contents(p, ec);
-        if (ec)
-        {
-            Debug::print("Failed to load lockfile: ", ec.message(), "\n");
-            return ret;
-        }
-
-        auto maybe_lock_data = Json::parse_object(lockfile_disk_contents, p);
-        if (auto lock_data = maybe_lock_data.get())
-        {
-            ret.lockdata = lockdata_from_json_object(*lock_data);
-            return ret;
-        }
-
-        Debug::print("Failed to load lockfile:\n", maybe_lock_data.error());
-        return ret;
-    }
+    };
 } // unnamed namespace
 
 namespace vcpkg
@@ -731,28 +660,6 @@ namespace vcpkg
         });
     }
 
-    LockFile& VcpkgPaths::get_installed_lockfile() const
-    {
-        if (!m_pimpl->m_installed_lock.has_value())
-        {
-            m_pimpl->m_installed_lock = load_lockfile(get_filesystem(), installed().lockfile_path());
-        }
-        return *m_pimpl->m_installed_lock.get();
-    }
-
-    void VcpkgPaths::flush_lockfile() const
-    {
-        // If the lock file was not loaded, no need to flush it.
-        if (!m_pimpl->m_installed_lock.has_value()) return;
-        // lockfile was not modified, no need to write anything to disk.
-        const auto& lockfile = *m_pimpl->m_installed_lock.get();
-        if (!lockfile.modified) return;
-
-        auto obj = lockdata_to_json_object(lockfile.lockdata);
-
-        get_filesystem().write_rename_contents(
-            installed().lockfile_path(), "vcpkg-lock.json.tmp", Json::stringify(obj), VCPKG_LINE_INFO);
-    }
     const Optional<InstalledPaths>& VcpkgPaths::maybe_installed() const { return m_pimpl->m_installed; }
     const Optional<Path>& VcpkgPaths::maybe_buildtrees() const { return m_pimpl->buildtrees; }
     const Optional<Path>& VcpkgPaths::maybe_packages() const { return m_pimpl->packages; }
@@ -1026,7 +933,7 @@ namespace vcpkg
         return nullopt;
     }
 
-    ExpectedL<std::string> VcpkgPaths::git_fetch_from_remote_registry(StringView repo, StringView treeish) const
+    ExpectedL<std::string> VcpkgPaths::git_fetch_from_remote_registry(StringView repo, StringView reference) const
     {
         SinkBufferedDiagnosticContext bdc{stderr_sink};
 
@@ -1062,12 +969,13 @@ namespace vcpkg
             return LocalizedString::from_raw(bdc.to_string());
         }
 
+        const auto tracking_ref = RemoteRegistryTrackingRef::from_repo_and_reference(repo, reference);
         auto fetch_git_ref = base_cmd;
         fetch_git_ref.string_arg("fetch")
             .string_arg("--update-shallow")
             .string_arg("--")
             .string_arg(repo)
-            .string_arg(treeish);
+            .string_arg(fmt::format("+{}:{}", reference, tracking_ref.ref_name));
 
         auto maybe_fetch_output = cmd_execute_and_capture_output(bdc, fetch_git_ref);
         if (!check_zero_exit_code(bdc, fetch_git_ref, maybe_fetch_output))
@@ -1075,16 +983,54 @@ namespace vcpkg
             return LocalizedString::from_raw(bdc.to_string());
         }
 
-        auto git_rev_parse_head = base_cmd;
-        git_rev_parse_head.string_arg("rev-parse").string_arg("FETCH_HEAD");
-        auto maybe_rev_parse_output = cmd_execute_and_capture_output(bdc, git_rev_parse_head);
-        if (auto* rev_parse_output = check_zero_exit_code(bdc, git_rev_parse_head, maybe_rev_parse_output))
+        auto git_rev_parse_cmd = base_cmd;
+        git_rev_parse_cmd.string_arg("rev-parse").string_arg(tracking_ref.ref_name);
+        auto maybe_rev_parse_output = cmd_execute_and_capture_output(bdc, git_rev_parse_cmd);
+        if (auto* rev_parse_output = check_zero_exit_code(bdc, git_rev_parse_cmd, maybe_rev_parse_output))
         {
             Strings::inplace_trim(*rev_parse_output);
-            return *rev_parse_output;
+            return std::move(*rev_parse_output);
         }
 
         return LocalizedString::from_raw(bdc.to_string());
+    }
+
+    Optional<std::string> VcpkgPaths::git_find_remote_registry_cached_commit(StringView repo,
+                                                                             StringView reference) const
+    {
+        const auto& fs = get_filesystem();
+        const auto& dot_git_dir = m_pimpl->m_registries_dot_git_dir;
+        if (!fs.exists(dot_git_dir, IgnoreErrors{}))
+        {
+            return nullopt;
+        }
+
+        SinkBufferedDiagnosticContext bdc{stderr_sink};
+        const auto* git_tool_path = get_tool_path(bdc, Tools::GIT);
+        if (!git_tool_path)
+        {
+            return nullopt;
+        }
+
+        const auto tracking_ref = RemoteRegistryTrackingRef::from_repo_and_reference(repo, reference);
+        const auto& work_tree = m_pimpl->m_registries_work_tree_dir;
+        auto cmd = git_cmd_builder(*git_tool_path, dot_git_dir, work_tree);
+        cmd.string_arg("rev-parse").string_arg("--verify").string_arg("--quiet").string_arg(tracking_ref.ref_name);
+
+        auto maybe_output = cmd_execute_and_capture_output(bdc, cmd);
+        if (auto* output = maybe_output.get())
+        {
+            if (output->exit_code == 0)
+            {
+                Strings::inplace_trim(output->output);
+                if (is_git_sha(output->output))
+                {
+                    return std::move(output->output);
+                }
+            }
+        }
+
+        return nullopt;
     }
 
     ExpectedL<Unit> VcpkgPaths::git_fetch(StringView repo, StringView treeish) const

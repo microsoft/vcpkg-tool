@@ -111,37 +111,33 @@ namespace
     private:
         friend GitRegistryEntry;
 
-        const ExpectedL<LockFile::Entry>& get_lock_entry() const
+        const ExpectedL<std::string>& fetch_commit() const
         {
-            return m_lock_entry.get(
-                [this]() { return m_paths.get_installed_lockfile().get_or_fetch(m_paths, m_repo, m_reference); });
+            return m_fetched_commit.get([this]() -> ExpectedL<std::string> {
+                m_fetched = true;
+                msg::println(msgFetchingRegistryInfo, msg::url = m_repo, msg::value = m_reference);
+                return m_paths.git_fetch_from_remote_registry(m_repo, m_reference);
+            });
         }
 
         const ExpectedL<Path>& get_versions_tree_path() const
         {
             return m_versions_tree.get([this]() -> ExpectedL<Path> {
-                auto& maybe_lock_entry = get_lock_entry();
-                auto lock_entry = maybe_lock_entry.get();
-                if (!lock_entry)
+                const auto& maybe_commit = fetch_commit();
+                const auto* commit_id = maybe_commit.get();
+                if (!commit_id)
                 {
-                    return maybe_lock_entry.error();
+                    return maybe_commit.error();
                 }
 
-                auto maybe_up_to_date = lock_entry->ensure_up_to_date(m_paths);
-                if (!maybe_up_to_date)
-                {
-                    return std::move(maybe_up_to_date).error();
-                }
-
-                auto maybe_tree = m_paths.git_find_object_id_for_remote_registry_path(lock_entry->commit_id(),
-                                                                                      FileVersions.to_string());
+                auto maybe_tree =
+                    m_paths.git_find_object_id_for_remote_registry_path(*commit_id, FileVersions.to_string());
                 auto tree = maybe_tree.get();
                 if (!tree)
                 {
                     get_global_metrics_collector().track_define(DefineMetric::RegistriesErrorNoVersionsAtCommit);
-                    return msg::format_error(msgCouldNotFindGitTreeAtCommit,
-                                             msg::package_name = m_repo,
-                                             msg::commit_sha = lock_entry->commit_id())
+                    return msg::format_error(
+                               msgCouldNotFindGitTreeAtCommit, msg::package_name = m_repo, msg::commit_sha = *commit_id)
                         .append_raw('\n')
                         .append_raw(maybe_tree.error());
                 }
@@ -178,26 +174,25 @@ namespace
 
         ExpectedL<VersionsTreePathResult> get_stale_versions_tree_path() const
         {
-            const auto& maybe_entry = get_lock_entry();
-            auto entry = maybe_entry.get();
-            if (!entry)
-            {
-                return maybe_entry.error();
-            }
-
-            if (!entry->stale())
+            if (m_fetched)
             {
                 return get_unstale_stale_versions_tree_path();
             }
 
             if (!m_stale_versions_tree.has_value())
             {
+                auto maybe_commit = m_paths.git_find_remote_registry_cached_commit(m_repo, m_reference);
+                const auto* commit_id = maybe_commit.get();
+                if (!commit_id)
+                {
+                    return get_unstale_stale_versions_tree_path();
+                }
+
                 auto maybe_tree =
-                    m_paths.git_find_object_id_for_remote_registry_path(entry->commit_id(), FileVersions.to_string());
+                    m_paths.git_find_object_id_for_remote_registry_path(*commit_id, FileVersions.to_string());
                 auto tree = maybe_tree.get();
                 if (!tree)
                 {
-                    // This could be caused by git gc or otherwise -- fall back to full fetch
                     return get_unstale_stale_versions_tree_path();
                 }
 
@@ -205,7 +200,6 @@ namespace
                 auto path = maybe_path.get();
                 if (!path)
                 {
-                    // This could be caused by git gc or otherwise -- fall back to full fetch
                     return get_unstale_stale_versions_tree_path();
                 }
 
@@ -220,7 +214,8 @@ namespace
         std::string m_repo;
         std::string m_reference;
         std::string m_baseline_identifier;
-        DelayedInit<ExpectedL<LockFile::Entry>> m_lock_entry;
+        mutable bool m_fetched = false;
+        DelayedInit<ExpectedL<std::string>> m_fetched_commit;
         mutable Optional<Path> m_stale_versions_tree;
         DelayedInit<ExpectedL<Path>> m_versions_tree;
         DelayedInit<ExpectedL<Baseline>> m_baseline;
@@ -751,38 +746,24 @@ namespace
             // We delay baseline validation until here to give better error messages and suggestions
             if (!is_git_sha(m_baseline_identifier))
             {
-                auto& maybe_lock_entry = get_lock_entry();
-                auto lock_entry = maybe_lock_entry.get();
-                if (!lock_entry)
-                {
-                    return maybe_lock_entry.error();
-                }
-
-                auto maybe_up_to_date = lock_entry->ensure_up_to_date(m_paths);
-                if (maybe_up_to_date)
+                const auto& maybe_commit = fetch_commit();
+                if (const auto* commit_id = maybe_commit.get())
                 {
                     return msg::format_error(
-                        msgGitRegistryMustHaveBaseline, msg::url = m_repo, msg::commit_sha = lock_entry->commit_id());
+                        msgGitRegistryMustHaveBaseline, msg::url = m_repo, msg::commit_sha = *commit_id);
                 }
 
-                return std::move(maybe_up_to_date).error();
+                return maybe_commit.error();
             }
 
             auto path_to_baseline = Path(FileVersions) / FileBaselineDotJson;
             auto maybe_contents = m_paths.git_show_from_remote_registry(m_baseline_identifier, path_to_baseline);
             if (!maybe_contents)
             {
-                auto& maybe_lock_entry = get_lock_entry();
-                auto lock_entry = maybe_lock_entry.get();
-                if (!lock_entry)
+                const auto& maybe_commit = fetch_commit();
+                if (!maybe_commit)
                 {
-                    return maybe_lock_entry.error();
-                }
-
-                auto maybe_up_to_date = lock_entry->ensure_up_to_date(m_paths);
-                if (!maybe_up_to_date)
-                {
-                    return std::move(maybe_up_to_date).error();
+                    return maybe_commit.error();
                 }
 
                 maybe_contents = m_paths.git_show_from_remote_registry(m_baseline_identifier, path_to_baseline);
@@ -1106,54 +1087,6 @@ namespace vcpkg
                Strings::case_insensitive_ascii_equals(url, builtin_registry_git_url_with_dot_git) ||
                Strings::case_insensitive_ascii_equals(url, builtin_registry_git_url_git_form) ||
                Strings::case_insensitive_ascii_equals(url, builtin_registry_git_url_git_form_with_dot_git);
-    }
-
-    ExpectedL<LockFile::Entry> LockFile::get_or_fetch(const VcpkgPaths& paths, StringView repo, StringView reference)
-    {
-        auto range = lockdata.equal_range(repo);
-        auto it = std::find_if(range.first, range.second, [&reference](const LockDataType::value_type& repo2entry) {
-            return repo2entry.second.reference == reference;
-        });
-
-        if (it == range.second)
-        {
-            msg::println(msgFetchingRegistryInfo, msg::url = repo, msg::value = reference);
-            auto maybe_commit = paths.git_fetch_from_remote_registry(repo, reference);
-            if (auto commit = maybe_commit.get())
-            {
-                it = lockdata.emplace(repo.to_string(), EntryData{reference.to_string(), *commit, false});
-                modified = true;
-            }
-            else
-            {
-                return std::move(maybe_commit).error();
-            }
-        }
-
-        return LockFile::Entry{this, it};
-    }
-    ExpectedL<Unit> LockFile::Entry::ensure_up_to_date(const VcpkgPaths& paths) const
-    {
-        if (data->second.stale)
-        {
-            StringView repo(data->first);
-            StringView reference(data->second.reference);
-            msg::println(msgFetchingRegistryInfo, msg::url = repo, msg::value = reference);
-
-            auto maybe_commit_id = paths.git_fetch_from_remote_registry(repo, reference);
-            if (const auto commit_id = maybe_commit_id.get())
-            {
-                data->second.commit_id = *commit_id;
-                data->second.stale = false;
-                lockfile->modified = true;
-            }
-            else
-            {
-                return std::move(maybe_commit_id).error();
-            }
-        }
-
-        return Unit{};
     }
 
     Registry::Registry(std::vector<std::string>&& patterns, std::unique_ptr<RegistryImplementation>&& impl)

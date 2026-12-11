@@ -61,9 +61,6 @@ namespace vcpkg
         const std::map<std::string, std::string>& get_cmake_script_hashes() const;
         StringView get_ports_cmake_hash() const;
 
-        LockFile& get_installed_lockfile() const;
-        void flush_lockfile() const;
-
         const Optional<InstalledPaths>& maybe_installed() const;
         const Optional<Path>& maybe_buildtrees() const;
         const Optional<Path>& maybe_packages() const;
@@ -118,9 +115,12 @@ namespace vcpkg
         Optional<std::vector<GitLSTreeEntry>> get_builtin_ports_directory_trees(DiagnosticContext& context) const;
 
         // Git manipulation for remote registries
-        // runs `git fetch {uri} {treeish}`, and returns the hash of FETCH_HEAD.
-        // Use {treeish} of "HEAD" for the default branch
-        ExpectedL<std::string> git_fetch_from_remote_registry(StringView uri, StringView treeish) const;
+        // runs `git fetch {uri} {reference}`, records a local tracking ref, and returns the hash of that ref.
+        // Use {reference} of "HEAD" for the default branch
+        ExpectedL<std::string> git_fetch_from_remote_registry(StringView uri, StringView reference) const;
+        // Looks up the last fetched commit hash for `{uri}` and `{reference}` via its local tracking ref
+        // in the remote-registry git cache without touching the network.
+        Optional<std::string> git_find_remote_registry_cached_commit(StringView uri, StringView reference) const;
         // runs `git fetch {uri} {treeish}`
         ExpectedL<Unit> git_fetch(StringView uri, StringView treeish) const;
         ExpectedL<std::string> git_show_from_remote_registry(StringView hash, const Path& relative_path_to_file) const;

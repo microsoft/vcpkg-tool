@@ -327,56 +327,37 @@ try
     # This is both the selected baseline as well as the current HEAD
     Require-FileExists $env:X_VCPKG_REGISTRIES_CACHE/git-trees/$gitMainRefVersionsObject
     Require-FileExists $env:X_VCPKG_REGISTRIES_CACHE/git-trees/$gitSecondaryRefVersionsObject
-    # Dry run does not create a lockfile
     Require-FileNotExists $installRoot/vcpkg/vcpkg-lock.json
 
     Run-Vcpkg install @commonArgs '--feature-flags=registries,manifests'
     Throw-IfFailed
+    Require-FileNotExists $installRoot/vcpkg/vcpkg-lock.json
 
-    $expectedVcpkgLockJson = "{$(ConvertTo-Json $gitRegistryUpstream):{
-        `"HEAD`" : `"$gitMainBaselineCommit`",
-        `"$gitSecondaryBranch`" : `"$gitSecondaryBaselineCommit`"
-    }}"
-
-    Require-JsonFileEquals $installRoot/vcpkg/vcpkg-lock.json $expectedVcpkgLockJson
-
-    # Using the lock file means we can reinstall without pulling from the upstream registry
-    $vcpkgConfigurationJson = @{
-        "default-registry" = $null;
-        "registries" = @(
-            @{
-                "kind" = "git";
-                "repository" = "/"; # An invalid repository
-                "baseline" = $gitMainBaselineCommit;
-                 "packages" = @( "vcpkg-internal-e2e-test-port" )
-            },
-            @{
-                "kind" = "git";
-                "repository" = "/"; # An invalid repository
-                "reference" = $gitSecondaryBranch;
-                "baseline" = $gitSecondaryBaselineCommit;
-                 "packages" = @( "vcpkg-internal-e2e-test-port2" )
-            }
-        )
-    }
-
-    Set-Content -Path 'vcpkg-configuration.json' `
-        -Value (ConvertTo-Json -Depth 5 -InputObject $vcpkgConfigurationJson)
-
+    # Using the cached refs in the registries git repo means we can reinstall without pulling from the upstream registry,
+    # even after deleting both the installed tree and the upstream repository.
     Remove-Item -Recurse -Force $installRoot -ErrorAction SilentlyContinue
     Require-FileNotExists $installRoot
-    New-Item -Path $installRoot/vcpkg -ItemType Directory
-    # We pre-seed the install root with a lockfile for the invalid repository, so it isn't actually fetched from
-    $vcpkgLockJson = @{
-        "/" = @{
-            "HEAD" = $gitMainBaselineCommit;
-            $gitSecondaryBranch = $gitSecondaryBaselineCommit
-        }
-    }
-   New-Item -Path $installRoot/vcpkg/vcpkg-lock.json -ItemType File `
-        -Value (ConvertTo-Json -Depth 5 -InputObject $vcpkgLockJson)
+    Remove-Item -Recurse -Force $gitRegistryUpstream -ErrorAction SilentlyContinue
+    Require-FileNotExists $gitRegistryUpstream
+
     Run-Vcpkg install @commonArgs '--feature-flags=registries,manifests'
     Throw-IfFailed
+
+    # Requesting a version absent from the cached versions database must fall back to fetching from the upstream,
+    # which fails now that the upstream repository has been deleted. (That is, this is showing what happens if the
+    # cached refs mechanism above failed: attempting a re-fetch fails)
+    $vcpkgJson["overrides"] = @(
+        @{
+            "name" = "vcpkg-internal-e2e-test-port";
+            "version-string" = "99.0.0";
+        }
+    )
+    Set-Content -Path 'vcpkg.json' `
+        -Value (ConvertTo-Json -Depth 5 -InputObject $vcpkgJson)
+    $out = Run-VcpkgAndCaptureOutput install @commonArgs '--feature-flags=registries,manifests' --dry-run
+    Throw-IfNotFailed
+    Throw-IfNonContains -Actual $out -Expected "Fetching registry information from $gitRegistryUpstream (HEAD)..."
+    Throw-IfNonContains -Actual $out -Expected 'does not appear to be a git repository'
 }
 finally
 {
