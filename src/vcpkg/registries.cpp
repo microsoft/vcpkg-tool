@@ -113,11 +113,13 @@ namespace
 
         const ExpectedL<std::string>& fetch_commit() const
         {
-            return m_fetched_commit.get([this]() -> ExpectedL<std::string> {
-                m_fetched = true;
-                msg::println(msgFetchingRegistryInfo, msg::url = m_repo, msg::value = m_reference);
-                return m_paths.git_fetch_from_remote_registry(m_repo, m_reference);
-            });
+            if (const auto* cached = m_paths.git_find_fetched_remote_registry_commit(m_repo, m_reference))
+            {
+                return *cached;
+            }
+
+            msg::println(msgFetchingRegistryInfo, msg::url = m_repo, msg::value = m_reference);
+            return m_paths.git_fetch_from_remote_registry(m_repo, m_reference);
         }
 
         const ExpectedL<Path>& get_versions_tree_path() const
@@ -174,7 +176,7 @@ namespace
 
         ExpectedL<VersionsTreePathResult> get_stale_versions_tree_path() const
         {
-            if (m_fetched)
+            if (m_paths.git_find_fetched_remote_registry_commit(m_repo, m_reference))
             {
                 return get_unstale_stale_versions_tree_path();
             }
@@ -214,8 +216,6 @@ namespace
         std::string m_repo;
         std::string m_reference;
         std::string m_baseline_identifier;
-        mutable bool m_fetched = false;
-        DelayedInit<ExpectedL<std::string>> m_fetched_commit;
         mutable Optional<Path> m_stale_versions_tree;
         DelayedInit<ExpectedL<Path>> m_versions_tree;
         DelayedInit<ExpectedL<Baseline>> m_baseline;
@@ -760,39 +760,61 @@ namespace
             auto maybe_contents = m_paths.git_show_from_remote_registry(m_baseline_identifier, path_to_baseline);
             if (!maybe_contents)
             {
-                const auto& maybe_commit = fetch_commit();
+                bool fetched = false;
+                const ExpectedL<std::string>* maybe_commit =
+                    m_paths.git_find_fetched_remote_registry_commit(m_repo, m_reference);
                 if (!maybe_commit)
                 {
-                    return maybe_commit.error();
+                    fetched = true;
+                    msg::println(msgFetchingRegistryInfo, msg::url = m_repo, msg::value = m_reference);
+                    maybe_commit = &m_paths.git_fetch_from_remote_registry(m_repo, m_reference);
                 }
 
-                maybe_contents = m_paths.git_show_from_remote_registry(m_baseline_identifier, path_to_baseline);
-            }
+                if (!*maybe_commit)
+                {
+                    return maybe_commit->error();
+                }
 
-            if (!maybe_contents)
-            {
-                msg::println(msgFetchingBaselineInfo, msg::package_name = m_repo);
-                auto maybe_err = m_paths.git_fetch(m_repo, m_baseline_identifier);
-                if (!maybe_err)
+                if (fetched)
+                {
+                    maybe_contents = m_paths.git_show_from_remote_registry(m_baseline_identifier, path_to_baseline);
+                }
+
+                if (!maybe_contents)
+                {
+                    fetched = false;
+                    maybe_commit = m_paths.git_find_fetched_remote_registry_commit(m_repo, m_baseline_identifier);
+                    if (!maybe_commit)
+                    {
+                        fetched = true;
+                        msg::println(msgFetchingBaselineInfo, msg::package_name = m_repo);
+                        maybe_commit = &m_paths.git_fetch_from_remote_registry(m_repo, m_baseline_identifier);
+                    }
+
+                    if (!*maybe_commit)
+                    {
+                        get_global_metrics_collector().track_define(DefineMetric::RegistriesErrorCouldNotFindBaseline);
+                        return msg::format_error(msgFailedToFetchRepo, msg::url = m_repo)
+                            .append_raw('\n')
+                            .append(maybe_commit->error());
+                    }
+
+                    if (fetched)
+                    {
+                        maybe_contents = m_paths.git_show_from_remote_registry(m_baseline_identifier, path_to_baseline);
+                    }
+                }
+
+                if (!maybe_contents)
                 {
                     get_global_metrics_collector().track_define(DefineMetric::RegistriesErrorCouldNotFindBaseline);
-                    return msg::format_error(msgFailedToFetchRepo, msg::url = m_repo)
+                    return msg::format_error(msgCouldNotFindBaselineInCommit,
+                                             msg::url = m_repo,
+                                             msg::commit_sha = m_baseline_identifier,
+                                             msg::package_name = port_name)
                         .append_raw('\n')
-                        .append(maybe_err.error());
+                        .append_raw(maybe_contents.error());
                 }
-
-                maybe_contents = m_paths.git_show_from_remote_registry(m_baseline_identifier, path_to_baseline);
-            }
-
-            if (!maybe_contents)
-            {
-                get_global_metrics_collector().track_define(DefineMetric::RegistriesErrorCouldNotFindBaseline);
-                return msg::format_error(msgCouldNotFindBaselineInCommit,
-                                         msg::url = m_repo,
-                                         msg::commit_sha = m_baseline_identifier,
-                                         msg::package_name = port_name)
-                    .append_raw('\n')
-                    .append_raw(maybe_contents.error());
             }
 
             auto contents = maybe_contents.get();

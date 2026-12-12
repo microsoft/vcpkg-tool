@@ -677,10 +677,14 @@ namespace vcpkg
                                                                        StringView url,
                                                                        StringView reference)
     {
-        msg::println(msgFetchingRegistryInfo, msg::url = url, msg::value = reference);
-        return paths.git_fetch_from_remote_registry(url, reference).map([](std::string&& commit_id) {
-            return Optional<std::string>(std::move(commit_id));
-        });
+        const ExpectedL<std::string>* maybe_commit = paths.git_find_fetched_remote_registry_commit(url, reference);
+        if (!maybe_commit)
+        {
+            msg::println(msgFetchingRegistryInfo, msg::url = url, msg::value = reference);
+            maybe_commit = &paths.git_fetch_from_remote_registry(url, reference);
+        }
+
+        return maybe_commit->map([](const std::string& commit_id) { return Optional<std::string>(commit_id); });
     }
 
     ExpectedL<Optional<std::string>> RegistryConfig::get_latest_baseline(const VcpkgPaths& paths) const

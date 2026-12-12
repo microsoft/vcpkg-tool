@@ -34,6 +34,8 @@
 #include <vcpkg/vcpkgpaths.h>
 #include <vcpkg/visualstudio.h>
 
+#include <map>
+
 namespace
 {
     using namespace vcpkg;
@@ -543,6 +545,7 @@ namespace vcpkg
 
         Optional<ManifestAndPath> m_manifest_doc;
         ConfigurationAndSource m_config;
+        std::map<RemoteRegistryTrackingRef, ExpectedL<std::string>> m_remote_registry_fetches;
     };
 
     VcpkgPaths::VcpkgPaths(const Filesystem& filesystem, const VcpkgCmdArguments& args, const BundleSettings& bundle)
@@ -922,19 +925,22 @@ namespace vcpkg
         return nullopt;
     }
 
-    ExpectedL<std::string> VcpkgPaths::git_fetch_from_remote_registry(StringView repo, StringView reference) const
+    static ExpectedL<std::string> git_fetch_remote_registry_ref(const VcpkgPaths& paths,
+                                                                const Path& dot_git_dir,
+                                                                const Path& work_tree,
+                                                                StringView repo,
+                                                                StringView reference,
+                                                                StringView tracking_ref_name)
     {
         SinkBufferedDiagnosticContext bdc{stderr_sink};
+        const auto& fs = paths.get_filesystem();
 
-        auto& fs = get_filesystem();
-        const auto& work_tree = m_pimpl->m_registries_work_tree_dir;
         if (!fs.create_directories(bdc, work_tree))
         {
             return LocalizedString::from_raw(bdc.to_string());
         }
 
-        const auto& dot_git_dir = m_pimpl->m_registries_dot_git_dir;
-        const auto* git_tool_path = get_tool_path(bdc, Tools::GIT);
+        const auto* git_tool_path = paths.get_tool_path(bdc, Tools::GIT);
         if (!git_tool_path)
         {
             return LocalizedString::from_raw(bdc.to_string());
@@ -943,7 +949,6 @@ namespace vcpkg
         const auto base_cmd = git_cmd_builder(*git_tool_path, dot_git_dir, work_tree);
 
         auto lock_file = work_tree / ".vcpkg-lock";
-
         auto guard = fs.take_exclusive_file_lock(bdc, lock_file);
         if (!guard)
         {
@@ -958,13 +963,12 @@ namespace vcpkg
             return LocalizedString::from_raw(bdc.to_string());
         }
 
-        const auto tracking_ref = RemoteRegistryTrackingRef::from_repo_and_reference(fs, repo, reference);
         auto fetch_git_ref = base_cmd;
         fetch_git_ref.string_arg("fetch")
             .string_arg("--update-shallow")
             .string_arg("--")
             .string_arg(repo)
-            .string_arg(fmt::format("+{}:{}", reference, tracking_ref.ref_name));
+            .string_arg(fmt::format("+{}:{}", reference, tracking_ref_name));
 
         auto maybe_fetch_output = cmd_execute_and_capture_output(bdc, fetch_git_ref);
         if (!check_zero_exit_code(bdc, fetch_git_ref, maybe_fetch_output))
@@ -972,8 +976,10 @@ namespace vcpkg
             return LocalizedString::from_raw(bdc.to_string());
         }
 
+        // Note: On Git 2.41+, `git fetch --porcelain` could return the fetched commit SHA directly
+        // without this follow-up `git rev-parse`, but vcpkg supports Git >= 2.7.4.
         auto git_rev_parse_cmd = base_cmd;
-        git_rev_parse_cmd.string_arg("rev-parse").string_arg(tracking_ref.ref_name);
+        git_rev_parse_cmd.string_arg("rev-parse").string_arg(tracking_ref_name);
         auto maybe_rev_parse_output = cmd_execute_and_capture_output(bdc, git_rev_parse_cmd);
         if (auto* rev_parse_output = check_zero_exit_code(bdc, git_rev_parse_cmd, maybe_rev_parse_output))
         {
@@ -982,6 +988,26 @@ namespace vcpkg
         }
 
         return LocalizedString::from_raw(bdc.to_string());
+    }
+
+    const ExpectedL<std::string>* VcpkgPaths::git_find_fetched_remote_registry_commit(StringView repo,
+                                                                                      StringView reference) const
+    {
+        const auto tracking_ref = RemoteRegistryTrackingRef::from_repo_and_reference(get_filesystem(), repo, reference);
+        return Util::lookup_value(m_pimpl->m_remote_registry_fetches, tracking_ref);
+    }
+
+    const ExpectedL<std::string>& VcpkgPaths::git_fetch_from_remote_registry(StringView repo,
+                                                                             StringView reference) const
+    {
+        const auto tracking_ref = RemoteRegistryTrackingRef::from_repo_and_reference(get_filesystem(), repo, reference);
+        auto result = git_fetch_remote_registry_ref(*this,
+                                                    m_pimpl->m_registries_dot_git_dir,
+                                                    m_pimpl->m_registries_work_tree_dir,
+                                                    repo,
+                                                    reference,
+                                                    tracking_ref.ref_name);
+        return m_pimpl->m_remote_registry_fetches.insert_or_assign(tracking_ref, std::move(result)).first->second;
     }
 
     Optional<std::string> VcpkgPaths::git_find_remote_registry_cached_commit(StringView repo,
@@ -1020,57 +1046,6 @@ namespace vcpkg
         }
 
         return nullopt;
-    }
-
-    ExpectedL<Unit> VcpkgPaths::git_fetch(StringView repo, StringView treeish) const
-    {
-        SinkBufferedDiagnosticContext bdc{stderr_sink};
-
-        auto& fs = get_filesystem();
-
-        const auto& work_tree = m_pimpl->m_registries_work_tree_dir;
-        if (!fs.create_directories(bdc, work_tree))
-        {
-            return LocalizedString::from_raw(bdc.to_string());
-        }
-
-        auto lock_file = work_tree / ".vcpkg-lock";
-
-        auto git_tool_path = get_tool_path(bdc, Tools::GIT);
-        if (!git_tool_path)
-        {
-            return LocalizedString::from_raw(bdc.to_string());
-        }
-
-        auto guard = fs.take_exclusive_file_lock(bdc, lock_file);
-        if (!guard)
-        {
-            return LocalizedString::from_raw(bdc.to_string());
-        }
-
-        const auto& dot_git_dir = m_pimpl->m_registries_dot_git_dir;
-
-        auto init_registries_git_dir = git_cmd_builder(*git_tool_path, dot_git_dir, work_tree).string_arg("init");
-        auto maybe_init_output = cmd_execute_and_capture_output(bdc, init_registries_git_dir);
-        if (!check_zero_exit_code(bdc, init_registries_git_dir, maybe_init_output))
-        {
-            return LocalizedString::from_raw(bdc.to_string());
-        }
-
-        auto fetch_git_ref = git_cmd_builder(*git_tool_path, dot_git_dir, work_tree)
-                                 .string_arg("fetch")
-                                 .string_arg("--update-shallow")
-                                 .string_arg("--")
-                                 .string_arg(repo)
-                                 .string_arg(treeish);
-
-        auto maybe_fetch_output = cmd_execute_and_capture_output(bdc, fetch_git_ref);
-        if (!check_zero_exit_code(bdc, fetch_git_ref, maybe_fetch_output))
-        {
-            return LocalizedString::from_raw(bdc.to_string());
-        }
-
-        return {Unit{}};
     }
 
     // returns an error if there was an unexpected error; returns nullopt if the file doesn't exist at the specified
