@@ -1,5 +1,6 @@
 #include <vcpkg-test/util.h>
 
+#include <vcpkg/base/files.h>
 #include <vcpkg/base/git.h>
 
 using namespace vcpkg;
@@ -293,4 +294,71 @@ TEST_CASE ("parse_git_diff_tree_line_failures", "[git]")
     static constexpr StringLiteral test_missing_term =
         ":100644 100644 abcd123abcd123abcd123abcd123abcd123 abcd123abcd123abcd123abcd123abcd123 M\0file1";
     REQUIRE(!parse_git_diff_tree_line(test_out, test_missing_term.begin(), test_missing_term.end()));
+}
+
+TEST_CASE ("is_local_git_repository", "[git]")
+{
+    CHECK(!is_local_git_repository("https://github.com/microsoft/vcpkg"));
+    CHECK(!is_local_git_repository("http://example.com/repo.git"));
+    CHECK(!is_local_git_repository("ssh://git@github.com/microsoft/vcpkg.git"));
+    CHECK(!is_local_git_repository("file:///C:/repos/vcpkg"));
+    CHECK(!is_local_git_repository("git@github.com:microsoft/vcpkg.git"));
+    CHECK(!is_local_git_repository("host:path/to/repo.git"));
+
+    CHECK(is_local_git_repository("../registry"));
+    CHECK(is_local_git_repository("./registry"));
+    CHECK(is_local_git_repository("registry"));
+    CHECK(is_local_git_repository("./dir:with:colon/repo"));
+    CHECK(is_local_git_repository("/abs/path/to/repo"));
+#if defined(_WIN32)
+    CHECK(is_local_git_repository("..\\registry"));
+    CHECK(is_local_git_repository("C:\\repos\\registry"));
+    CHECK(is_local_git_repository("C:/repos/registry"));
+    CHECK(is_local_git_repository("C:relative/registry"));
+#endif
+}
+
+TEST_CASE ("RemoteRegistryTrackingRef", "[git]")
+{
+    auto& fs = real_filesystem;
+    const auto original_cwd = fs.current_path(VCPKG_LINE_INFO);
+    struct RestoreCwd
+    {
+        const Filesystem& fs;
+        Path path;
+        ~RestoreCwd() { fs.current_path(path, VCPKG_LINE_INFO); }
+    } restore_cwd{fs, original_cwd};
+
+    const auto test_root = Test::base_temporary_directory() / "remote-registry-tracking-ref";
+    const auto root_a = test_root / "a" / "root";
+    const auto root_b = test_root / "b" / "root";
+    fs.remove_all(test_root, VCPKG_LINE_INFO);
+    fs.create_directories(root_a, VCPKG_LINE_INFO);
+    fs.create_directories(root_b, VCPKG_LINE_INFO);
+
+    fs.current_path(root_a, VCPKG_LINE_INFO);
+    const auto rel_a = RemoteRegistryTrackingRef::from_repo_and_reference(fs, "../registry", "HEAD");
+    const auto rel_a_other_ref = RemoteRegistryTrackingRef::from_repo_and_reference(fs, "../registry", "main");
+    const auto url_a =
+        RemoteRegistryTrackingRef::from_repo_and_reference(fs, "https://github.com/microsoft/vcpkg", "HEAD");
+    const auto scp_a =
+        RemoteRegistryTrackingRef::from_repo_and_reference(fs, "git@github.com:microsoft/vcpkg.git", "HEAD");
+    const auto abs_a =
+        RemoteRegistryTrackingRef::from_repo_and_reference(fs, (test_root / "shared-registry").native(), "HEAD");
+
+    fs.current_path(root_b, VCPKG_LINE_INFO);
+    const auto rel_b = RemoteRegistryTrackingRef::from_repo_and_reference(fs, "../registry", "HEAD");
+    const auto url_b =
+        RemoteRegistryTrackingRef::from_repo_and_reference(fs, "https://github.com/microsoft/vcpkg", "HEAD");
+    const auto scp_b =
+        RemoteRegistryTrackingRef::from_repo_and_reference(fs, "git@github.com:microsoft/vcpkg.git", "HEAD");
+    const auto abs_b =
+        RemoteRegistryTrackingRef::from_repo_and_reference(fs, (test_root / "shared-registry").native(), "HEAD");
+
+    CHECK(Strings::starts_with(rel_a.ref_name, "refs/vcpkg/"));
+    CHECK(rel_a != rel_a_other_ref);
+    CHECK(rel_a != rel_b);
+    CHECK(url_a == url_b);
+    CHECK(scp_a == scp_b);
+    CHECK(abs_a == abs_b);
 }
