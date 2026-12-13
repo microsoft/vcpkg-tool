@@ -521,6 +521,7 @@ namespace
                 }
 
                 // For example, buildtrees and the local cache are on different filesystems; fall back to a copy.
+                Debug::print("Failed to move ", zip_file, " to ", new_path, ": ", ec.message(), '\n');
             }
 
             // Copy to a temporary sibling first and then rename into place, for the same reason as above.
