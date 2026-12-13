@@ -286,18 +286,6 @@ namespace
     Path files_archive_parent_path(const std::string& abi) { return Path(abi.substr(0, 2)); }
     Path files_archive_subpath(const std::string& abi) { return files_archive_parent_path(abi) / (abi + ".zip"); }
 
-    StringView try_extract_abi_from_zip_file(const Path& zip_file)
-    {
-        StringView file_stem = zip_file.stem();
-        auto reverse_it =
-            std::find_if(file_stem.rbegin(), file_stem.rend(), [](char ch) { return !std::isxdigit(ch); });
-        if (reverse_it != file_stem.rend() && (*reverse_it) == '_')
-        {
-            return {reverse_it.base(), file_stem.end()};
-        }
-        return {};
-    }
-
     struct FilesWriteBinaryProvider : IWriteBinaryProvider
     {
         FilesWriteBinaryProvider(std::vector<Path>&& dirs) : m_dirs(std::move(dirs)) { }
@@ -441,8 +429,9 @@ namespace
             for (auto&& job : jobs)
             {
                 const auto zip_resource = job.zip_resource;
+                const auto& abi = actions[job.action_idx]->package_abi_or_exit(VCPKG_LINE_INFO);
 
-                if (job.success && try_write_back_zip_file(context, *zip_resource, fs) == WriteBackResult::moved)
+                if (job.success && try_write_back_zip_file(context, *zip_resource, abi, fs) == WriteBackResult::moved)
                 {
                     // The archive was moved into the local cache, so there is nothing left to remove.
                     continue;
@@ -477,6 +466,7 @@ namespace
 
         [[nodiscard]] WriteBackResult try_write_back_zip_file(DiagnosticContext& context,
                                                               const ZipResource& zip_resource,
+                                                              const std::string& abi,
                                                               const Filesystem& fs) const
         {
             if (!m_local_cache_folder)
@@ -485,14 +475,8 @@ namespace
             }
 
             const Path& zip_file = zip_resource.path;
-            const StringView abi = try_extract_abi_from_zip_file(zip_file);
-            if (abi.empty())
-            {
-                return WriteBackResult::not_written;
-            }
-
             const Path& local_cache_folder = *m_local_cache_folder.get();
-            Path new_path = local_cache_folder / files_archive_subpath(std::string(abi));
+            Path new_path = local_cache_folder / files_archive_subpath(abi);
             if (fs.exists(new_path, IgnoreErrors{}))
             {
                 return WriteBackResult::not_written;
