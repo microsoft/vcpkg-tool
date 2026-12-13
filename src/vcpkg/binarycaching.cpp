@@ -442,12 +442,10 @@ namespace
             {
                 const auto zip_resource = job.zip_resource;
 
-                if (job.success)
+                if (job.success && try_write_back_zip_file(context, *zip_resource, fs) == WriteBackResult::moved)
                 {
-                    if (auto new_path = try_write_back_zip_file(context, zip_resource->path, fs))
-                    {
-                        Debug::print("Copied ", zip_resource->path, " to ", *(new_path.get()), "\n");
-                    }
+                    // The archive was moved into the local cache, so there is nothing left to remove.
+                    continue;
                 }
 
                 if (zip_resource->to_remove == RemoveWhen::always)
@@ -470,24 +468,34 @@ namespace
             }
         }
 
-        [[nodiscard]] Optional<Path> try_write_back_zip_file(DiagnosticContext& context, const Path& zip_file, const Filesystem& fs) const
+        enum class WriteBackResult
+        {
+            not_written,
+            copied,
+            moved, // zip_resource.path no longer exists
+        };
+
+        [[nodiscard]] WriteBackResult try_write_back_zip_file(DiagnosticContext& context,
+                                                              const ZipResource& zip_resource,
+                                                              const Filesystem& fs) const
         {
             if (!m_local_cache_folder)
             {
-                return {};
+                return WriteBackResult::not_written;
             }
 
+            const Path& zip_file = zip_resource.path;
             const StringView abi = try_extract_abi_from_zip_file(zip_file);
             if (abi.empty())
             {
-                return {};
+                return WriteBackResult::not_written;
             }
 
             const Path& local_cache_folder = *m_local_cache_folder.get();
             Path new_path = local_cache_folder / files_archive_subpath(std::string(abi));
             if (fs.exists(new_path, IgnoreErrors{}))
             {
-                return {};
+                return WriteBackResult::not_written;
             }
 
             // The package is already restored at this point, so a failure to write back to the local cache must not
@@ -495,20 +503,35 @@ namespace
             WarningDiagnosticContext wdc{context};
             if (!fs.create_directories(wdc, new_path.parent_path()).has_value())
             {
-                return {};
+                return WriteBackResult::not_written;
             }
 
-            // Copy to a temporary sibling first and then rename into place, so that other vcpkg instances that share
-            // this cache never observe a partially written archive.
+            // A temporary download can be moved into place. A rename within one filesystem is atomic, so other vcpkg
+            // instances that share this cache never observe a partially written archive.
+            if (zip_resource.to_remove == RemoveWhen::always)
+            {
+                std::error_code ec;
+                fs.rename_or_delete(zip_file, new_path, ec);
+                if (!ec)
+                {
+                    Debug::print("Moved ", zip_file, " to ", new_path, '\n');
+                    return WriteBackResult::moved;
+                }
+
+                // For example, buildtrees and the local cache are on different filesystems; fall back to a copy.
+            }
+
+            // Copy to a temporary sibling first and then rename into place, for the same reason as above.
             const auto temp_path = Path(fmt::format("{}.{}", new_path.native(), get_process_id()));
             if (!fs.copy_file(wdc, zip_file, temp_path, CopyOptions::overwrite_existing).has_value() ||
                 !fs.rename_or_delete(wdc, temp_path, new_path).has_value())
             {
                 fs.remove(temp_path, IgnoreErrors{});
-                return {};
+                return WriteBackResult::not_written;
             }
 
-            return new_path;
+            Debug::print("Copied ", zip_file, " to ", new_path, '\n');
+            return WriteBackResult::copied;
         }
 
         // For every action denoted by actions, at corresponding indicies in out_zips, stores a ZipResource indicating
