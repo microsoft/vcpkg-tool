@@ -507,11 +507,13 @@ namespace
             }
 
             // A temporary download can be moved into place. A rename within one filesystem is atomic, so other vcpkg
-            // instances that share this cache never observe a partially written archive.
+            // instances that share this cache never observe a partially written archive. Use a plain rename rather
+            // than rename_or_delete: its retries could stall the restore for seconds, and the copy below handles any
+            // failure.
             if (zip_resource.to_remove == RemoveWhen::always)
             {
                 std::error_code ec;
-                fs.rename_or_delete(zip_file, new_path, ec);
+                fs.rename(zip_file, new_path, ec);
                 if (!ec)
                 {
                     Debug::print("Moved ", zip_file, " to ", new_path, '\n');
