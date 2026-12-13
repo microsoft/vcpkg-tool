@@ -368,7 +368,10 @@ namespace
     // - IReadBinaryProvider::precheck()
     struct ZipReadBinaryProvider : IReadBinaryProvider
     {
-        ZipReadBinaryProvider(const ZipTool& zip, Optional<Path> local_cache_folder = {}) : m_zip(zip), m_local_cache_folder(local_cache_folder) { }
+        ZipReadBinaryProvider(const ZipTool& zip, Optional<Path> local_cache_folder = {})
+            : m_zip(zip), m_local_cache_folder(local_cache_folder)
+        {
+        }
 
         struct UnzipJob
         {
@@ -1139,7 +1142,10 @@ namespace
                               std::string&& prefix,
                               const std::shared_ptr<const IObjectStorageTool>& tool,
                               Optional<Path> local_cache_folder)
-            : ZipReadBinaryProvider(zip, std::move(local_cache_folder)), m_buildtrees(buildtrees), m_prefix(std::move(prefix)), m_tool(tool)
+            : ZipReadBinaryProvider(zip, std::move(local_cache_folder))
+            , m_buildtrees(buildtrees)
+            , m_prefix(std::move(prefix))
+            , m_tool(tool)
         {
         }
 
@@ -2910,20 +2916,20 @@ namespace vcpkg
 
                 for (auto&& prefix : s.gcs_read_prefixes)
                 {
-                    m_config.read.push_back(
-                        std::make_unique<ObjectStorageProvider>(zip_tool, buildtrees, std::move(prefix), gcs_tool, local_cache_folder));
+                    m_config.read.push_back(std::make_unique<ObjectStorageProvider>(
+                        zip_tool, buildtrees, std::move(prefix), gcs_tool, local_cache_folder));
                 }
 
                 for (auto&& prefix : s.aws_read_prefixes)
                 {
-                    m_config.read.push_back(
-                        std::make_unique<ObjectStorageProvider>(zip_tool, buildtrees, std::move(prefix), aws_tool, local_cache_folder));
+                    m_config.read.push_back(std::make_unique<ObjectStorageProvider>(
+                        zip_tool, buildtrees, std::move(prefix), aws_tool, local_cache_folder));
                 }
 
                 for (auto&& prefix : s.cos_read_prefixes)
                 {
-                    m_config.read.push_back(
-                        std::make_unique<ObjectStorageProvider>(zip_tool, buildtrees, std::move(prefix), cos_tool, local_cache_folder));
+                    m_config.read.push_back(std::make_unique<ObjectStorageProvider>(
+                        zip_tool, buildtrees, std::move(prefix), cos_tool, local_cache_folder));
                 }
 
                 if (!s.upkg_templates_to_get.empty())
