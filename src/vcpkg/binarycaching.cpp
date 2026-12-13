@@ -447,7 +447,6 @@ namespace
                     if (auto new_path = try_write_back_zip_file(context, zip_resource->path, fs))
                     {
                         Debug::print("Copied ", zip_resource->path, " to ", *(new_path.get()), "\n");
-                        continue;
                     }
                 }
 
@@ -491,12 +490,24 @@ namespace
                 return {};
             }
 
-            fs.create_directories(context, new_path.parent_path());
+            // The package is already restored at this point, so a failure to write back to the local cache must not
+            // fail the restore; report any problems as warnings.
+            WarningDiagnosticContext wdc{context};
+            if (!fs.create_directories(wdc, new_path.parent_path()).has_value())
+            {
+                return {};
+            }
+
             // Copy to a temporary sibling first and then rename into place, so that other vcpkg instances that share
             // this cache never observe a partially written archive.
             const auto temp_path = Path(fmt::format("{}.{}", new_path.native(), get_process_id()));
-            fs.copy_file(context, zip_file, temp_path, CopyOptions::overwrite_existing);
-            fs.rename_or_delete(context, temp_path, new_path);
+            if (!fs.copy_file(wdc, zip_file, temp_path, CopyOptions::overwrite_existing).has_value() ||
+                !fs.rename_or_delete(wdc, temp_path, new_path).has_value())
+            {
+                fs.remove(temp_path, IgnoreErrors{});
+                return {};
+            }
+
             return new_path;
         }
 
