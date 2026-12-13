@@ -511,9 +511,12 @@ namespace
             // has a random name because writers on other machines that share this cache can have the same process ID.
             const auto temp_path = Path(fmt::format("{}.{}", new_path.native(), generate_random_UUID()));
             if (!fs.copy_file(wdc, zip_file, temp_path, CopyOptions::none).has_value() ||
-                !fs.rename_or_delete(wdc, temp_path, new_path).has_value())
+                !fs.rename_or_delete(wdc, temp_path, new_path).value_or(false))
             {
+                // false: the entry exists and cannot be replaced (for example, another process has it open), and
+                // rename_or_delete has already deleted the copy.
                 fs.remove(temp_path, IgnoreErrors{});
+                Debug::print("Did not write ", new_path, '\n');
                 return WriteBackResult::not_written;
             }
 
@@ -2896,6 +2899,9 @@ namespace vcpkg
                         std::make_unique<HttpGetBinaryProvider>(zip_tool, buildtrees, std::move(url), s.secrets));
                 }
 
+                // A restore from object storage writes the archive back to the first files write folder only. That is
+                // enough to avoid another download, and it keeps restores fast. Without 'clear', the first write folder
+                // is the default local cache. After a build, vcpkg writes to every write folder.
                 Optional<Path> local_cache_folder;
                 if (!s.archives_to_write.empty())
                 {
