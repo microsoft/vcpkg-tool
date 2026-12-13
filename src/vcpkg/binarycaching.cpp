@@ -492,7 +492,11 @@ namespace
             }
 
             fs.create_directories(context, new_path.parent_path());
-            fs.copy_file(context, zip_file, new_path, CopyOptions::overwrite_existing);
+            // Copy to a temporary sibling first and then rename into place, so that other vcpkg instances that share
+            // this cache never observe a partially written archive.
+            const auto temp_path = Path(fmt::format("{}.{}", new_path.native(), get_process_id()));
+            fs.copy_file(context, zip_file, temp_path, CopyOptions::overwrite_existing);
+            fs.rename_or_delete(context, temp_path, new_path);
             return new_path;
         }
 
