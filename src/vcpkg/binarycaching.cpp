@@ -15,6 +15,7 @@
 #include <vcpkg/base/system.h>
 #include <vcpkg/base/system.process.h>
 #include <vcpkg/base/util.h>
+#include <vcpkg/base/uuid.h>
 #include <vcpkg/base/xmlserializer.h>
 
 #include <vcpkg/archives.h>
@@ -508,9 +509,10 @@ namespace
                 Debug::print("Failed to move ", zip_file, " to ", new_path, ": ", ec.message(), '\n');
             }
 
-            // Copy to a temporary sibling first and then rename into place, for the same reason as above.
-            const auto temp_path = Path(fmt::format("{}.{}", new_path.native(), get_process_id()));
-            if (!fs.copy_file(wdc, zip_file, temp_path, CopyOptions::overwrite_existing).has_value() ||
+            // Copy to a temporary sibling first and then rename into place, for the same reason as above. The sibling
+            // has a random name because writers on other machines that share this cache can have the same process ID.
+            const auto temp_path = Path(fmt::format("{}.{}", new_path.native(), generate_random_UUID()));
+            if (!fs.copy_file(wdc, zip_file, temp_path, CopyOptions::none).has_value() ||
                 !fs.rename_or_delete(wdc, temp_path, new_path).has_value())
             {
                 fs.remove(temp_path, IgnoreErrors{});
