@@ -478,10 +478,8 @@ namespace
             const Path& zip_file = zip_resource.path;
             const Path& local_cache_folder = *m_local_cache_folder.get();
             Path new_path = local_cache_folder / files_archive_subpath(abi);
-            if (fs.exists(new_path, IgnoreErrors{}))
-            {
-                return WriteBackResult::not_written;
-            }
+            // Do not skip an existing entry: the files provider leaves an archive that fails to extract in place.
+            // This archive has just extracted successfully, so it can replace that entry.
 
             // The package is already restored at this point, so a failure to write back to the local cache must not
             // fail the restore; report any problems as warnings.
