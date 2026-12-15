@@ -82,7 +82,7 @@ namespace
 
         const GitRegistry& parent;
 
-        // Indicates whether port_versions and git_trees were filled in with stale (i.e. lock) data.
+        // Indicates whether last_loaded was filled in from the cached tracking ref rather than a fresh fetch.
         mutable bool stale;
 
         mutable std::vector<GitVersionDbEntry> last_loaded;
@@ -842,13 +842,39 @@ namespace
         return std::move(maybe_versions_path).error();
     }
 
-    ExpectedL<bool> GitRegistry::try_append_all_port_names_no_network(std::vector<std::string>&) const
+    ExpectedL<bool> GitRegistry::try_append_all_port_names_no_network(std::vector<std::string>& out) const
     {
-        // At this time we don't record enough information to know what the last fetch for a registry is,
-        // so we can't even return what the most recent answer was.
-        //
-        // This would be fixable if we recorded LockFile in the registries cache.
-        return false;
+        auto maybe_files = m_paths.git_list_remote_registry_cached_tree_files(m_repo, m_reference, FileVersions);
+        const auto* files = maybe_files.get();
+        if (!files)
+        {
+            return false;
+        }
+
+        for (const auto& file : *files)
+        {
+            const auto first_slash = file.find('/');
+            if (first_slash == std::string::npos || file.rfind('/') != first_slash)
+            {
+                continue;
+            }
+
+            const StringView filename = StringView{file}.substr(first_slash + 1);
+            if (!filename.ends_with(".json"))
+            {
+                continue;
+            }
+
+            const auto port_name = filename.substr(0, filename.size() - 5);
+            if (!Json::IdentifierDeserializer::is_ident(port_name))
+            {
+                continue;
+            }
+
+            out.push_back(port_name.to_string());
+        }
+
+        return true;
     }
     // } GitRegistry::RegistryImplementation
 

@@ -965,6 +965,7 @@ namespace vcpkg
 
         auto fetch_git_ref = base_cmd;
         fetch_git_ref.string_arg("fetch")
+            .string_arg("--no-tags")
             .string_arg("--update-shallow")
             .string_arg("--")
             .string_arg(repo)
@@ -1042,6 +1043,48 @@ namespace vcpkg
                 {
                     return std::move(output->output);
                 }
+            }
+        }
+
+        return nullopt;
+    }
+
+    Optional<std::vector<std::string>> VcpkgPaths::git_list_remote_registry_cached_tree_files(
+        StringView repo, StringView reference, const Path& relative_path) const
+    {
+        const auto& fs = get_filesystem();
+        const auto& dot_git_dir = m_pimpl->m_registries_dot_git_dir;
+        if (!fs.exists(dot_git_dir, IgnoreErrors{}))
+        {
+            return nullopt;
+        }
+
+        SinkBufferedDiagnosticContext bdc{stderr_sink};
+        const auto* git_tool_path = get_tool_path(bdc, Tools::GIT);
+        if (!git_tool_path)
+        {
+            return nullopt;
+        }
+
+        const auto tracking_ref = RemoteRegistryTrackingRef::from_repo_and_reference(fs, repo, reference);
+        const auto treeish = fmt::format("{}:{}", tracking_ref.ref_name, relative_path.generic_u8string());
+        const auto& work_tree = m_pimpl->m_registries_work_tree_dir;
+        auto cmd = git_cmd_builder(*git_tool_path, dot_git_dir, work_tree);
+        cmd.string_arg("ls-tree")
+            .string_arg("-r")
+            .string_arg("--name-only")
+            .string_arg("-z")
+            .string_arg("--")
+            .string_arg(treeish);
+
+        RedirectedProcessLaunchSettings launch_settings;
+        launch_settings.encoding = Encoding::Utf8WithNulls;
+        auto maybe_output = cmd_execute_and_capture_output(bdc, cmd, launch_settings);
+        if (auto* output = maybe_output.get())
+        {
+            if (output->exit_code == 0)
+            {
+                return Strings::split(output->output, '\0');
             }
         }
 
