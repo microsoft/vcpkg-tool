@@ -1060,7 +1060,8 @@ namespace vcpkg
         }
 
         SinkBufferedDiagnosticContext bdc{stderr_sink};
-        const auto* git_tool_path = get_tool_path(bdc, Tools::GIT);
+        auto maybe_git_tool_path = get_tool_cache().get_installed_git(bdc, fs);
+        const auto* git_tool_path = maybe_git_tool_path.get();
         if (!git_tool_path)
         {
             return nullopt;

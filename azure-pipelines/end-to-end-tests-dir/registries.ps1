@@ -366,6 +366,27 @@ try
     Throw-IfFailed
     Throw-IfNonContains -Actual $autocompleteOut -Expected 'vcpkg-internal-e2e-test-port'
     Throw-IfNonContains -Actual $autocompleteOut -Expected 'vcpkg-internal-e2e-test-port2'
+
+    # Portable Git is only available on Windows; elsewhere forcing downloads still permits system Git.
+    if ($IsWindows) {
+        $oldDownloads = $env:VCPKG_DOWNLOADS
+        $oldForceDownloaded = $env:VCPKG_FORCE_DOWNLOADED_BINARIES
+        $oldAssetSources = $env:X_VCPKG_ASSET_SOURCES
+        try {
+            $env:VCPKG_DOWNLOADS = Join-Path $TestingRoot 'autocomplete-empty-downloads'
+            $env:VCPKG_FORCE_DOWNLOADED_BINARIES = '1'
+            $env:X_VCPKG_ASSET_SOURCES = 'clear;x-block-origin'
+            $autocompleteOut = Run-VcpkgAndCaptureBoth autocomplete install vcpkg-internal-e2e-test-
+            Throw-IfFailed
+            Throw-IfContains -Actual $autocompleteOut -Expected 'A suitable version of git was not found'
+            Throw-IfContains -Actual $autocompleteOut -Expected 'vcpkg-internal-e2e-test-port'
+        } finally {
+            $env:VCPKG_DOWNLOADS = $oldDownloads
+            $env:VCPKG_FORCE_DOWNLOADED_BINARIES = $oldForceDownloaded
+            $env:X_VCPKG_ASSET_SOURCES = $oldAssetSources
+        }
+    }
+
     Set-Content -Path 'vcpkg-configuration.json' `
         -Value (ConvertTo-Json -Depth 5 -InputObject $vcpkgConfigurationJson)
 

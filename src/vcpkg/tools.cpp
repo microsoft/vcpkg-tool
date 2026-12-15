@@ -1062,9 +1062,21 @@ namespace vcpkg
             return nullptr;
         }
 
+        virtual Optional<Path> get_installed_git(DiagnosticContext& context, const Filesystem& fs) const override
+        {
+            auto result = get_path(context, fs, GitProvider(), false);
+            if (auto* found = result.get())
+            {
+                return std::move(found->p);
+            }
+
+            return nullopt;
+        }
+
         Optional<PathAndVersion> get_path(DiagnosticContext& context,
                                           const Filesystem& fs,
-                                          const ToolProvider& tool) const
+                                          const ToolProvider& tool,
+                                          bool allow_download = true) const
         {
             const bool env_force_system_binaries =
                 get_environment_variable(EnvironmentVariableVcpkgForceSystemBinaries).has_value();
@@ -1179,7 +1191,7 @@ namespace vcpkg
                 }
             }
 
-            if (consider_downloads && download_available)
+            if (allow_download && consider_downloads && download_available)
             {
                 // If none of the current entries are acceptable, fall back to downloading if possible
                 if (auto tool_data = maybe_tool_data.get())
