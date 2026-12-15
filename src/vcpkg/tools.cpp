@@ -912,6 +912,7 @@ namespace vcpkg
         const RequireExactVersions abiToolVersionHandling;
 
         ContextCache<std::string, PathAndVersion> path_version_cache;
+        mutable Optional<Optional<Path>> m_installed_git_cache;
         mutable Optional<ExpectedT<std::vector<ToolDataEntry>, std::vector<DiagnosticLine>>> m_tool_data_cache;
 
         ToolCacheImpl(const AssetCachingSettings& asset_cache_settings,
@@ -1064,13 +1065,19 @@ namespace vcpkg
 
         virtual Optional<Path> get_installed_git(DiagnosticContext& context, const Filesystem& fs) const override
         {
+            if (const auto* cached = m_installed_git_cache.get())
+            {
+                return *cached;
+            }
+
+            Optional<Path> installed_git;
             auto result = get_path(context, fs, GitProvider(), false);
             if (auto* found = result.get())
             {
-                return std::move(found->p);
+                installed_git = std::move(found->p);
             }
 
-            return nullopt;
+            return m_installed_git_cache.emplace(std::move(installed_git));
         }
 
         Optional<PathAndVersion> get_path(DiagnosticContext& context,

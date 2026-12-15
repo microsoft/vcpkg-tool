@@ -127,11 +127,11 @@ namespace vcpkg
         // in the remote-registry git cache without touching the network.
         Optional<std::string> git_find_remote_registry_cached_commit(StringView uri, StringView reference) const;
         // Lists relative blob paths under `{relative_path}` for the last fetched commit of `{uri}` and `{reference}`
-        // via its local tracking ref in the remote-registry git cache without touching the network.
+        // via its local tracking ref in the remote-registry git cache without touching the network, caching the
+        // result for this VcpkgPaths instance.
         // Returns nullopt if no cached commit, tree, or already installed Git is found.
-        Optional<std::vector<std::string>> git_list_remote_registry_cached_tree_files(StringView uri,
-                                                                                      StringView reference,
-                                                                                      const Path& relative_path) const;
+        const Optional<std::vector<std::string>>& git_list_remote_registry_cached_tree_files(
+            StringView uri, StringView reference, const Path& relative_path) const;
         ExpectedL<std::string> git_show_from_remote_registry(StringView hash, const Path& relative_path_to_file) const;
         ExpectedL<std::string> git_find_object_id_for_remote_registry_path(StringView hash,
                                                                            const Path& relative_path_to_file) const;

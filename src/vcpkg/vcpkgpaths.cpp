@@ -546,6 +546,7 @@ namespace vcpkg
         Optional<ManifestAndPath> m_manifest_doc;
         ConfigurationAndSource m_config;
         std::map<RemoteRegistryTrackingRef, ExpectedL<std::string>> m_remote_registry_fetches;
+        std::map<std::string, Optional<std::vector<std::string>>> m_remote_registry_cached_tree_files;
     };
 
     VcpkgPaths::VcpkgPaths(const Filesystem& filesystem, const VcpkgCmdArguments& args, const BundleSettings& bundle)
@@ -1049,47 +1050,48 @@ namespace vcpkg
         return nullopt;
     }
 
-    Optional<std::vector<std::string>> VcpkgPaths::git_list_remote_registry_cached_tree_files(
+    const Optional<std::vector<std::string>>& VcpkgPaths::git_list_remote_registry_cached_tree_files(
         StringView repo, StringView reference, const Path& relative_path) const
     {
         const auto& fs = get_filesystem();
-        const auto& dot_git_dir = m_pimpl->m_registries_dot_git_dir;
-        if (!fs.exists(dot_git_dir, IgnoreErrors{}))
-        {
-            return nullopt;
-        }
-
-        SinkBufferedDiagnosticContext bdc{stderr_sink};
-        auto maybe_git_tool_path = get_tool_cache().get_installed_git(bdc, fs);
-        const auto* git_tool_path = maybe_git_tool_path.get();
-        if (!git_tool_path)
-        {
-            return nullopt;
-        }
-
         const auto tracking_ref = RemoteRegistryTrackingRef::from_repo_and_reference(fs, repo, reference);
         const auto treeish = fmt::format("{}:{}", tracking_ref.ref_name, relative_path.generic_u8string());
-        const auto& work_tree = m_pimpl->m_registries_work_tree_dir;
-        auto cmd = git_cmd_builder(*git_tool_path, dot_git_dir, work_tree);
-        cmd.string_arg("ls-tree")
-            .string_arg("-r")
-            .string_arg("--name-only")
-            .string_arg("-z")
-            .string_arg("--")
-            .string_arg(treeish);
-
-        RedirectedProcessLaunchSettings launch_settings;
-        launch_settings.encoding = Encoding::Utf8WithNulls;
-        auto maybe_output = cmd_execute_and_capture_output(bdc, cmd, launch_settings);
-        if (auto* output = maybe_output.get())
+        if (const auto* cached = Util::lookup_value(m_pimpl->m_remote_registry_cached_tree_files, treeish))
         {
-            if (output->exit_code == 0)
+            return *cached;
+        }
+
+        Optional<std::vector<std::string>> result;
+        const auto& dot_git_dir = m_pimpl->m_registries_dot_git_dir;
+        if (fs.exists(dot_git_dir, IgnoreErrors{}))
+        {
+            SinkBufferedDiagnosticContext bdc{stderr_sink};
+            auto maybe_git_tool_path = get_tool_cache().get_installed_git(bdc, fs);
+            if (const auto* git_tool_path = maybe_git_tool_path.get())
             {
-                return Strings::split(output->output, '\0');
+                const auto& work_tree = m_pimpl->m_registries_work_tree_dir;
+                auto cmd = git_cmd_builder(*git_tool_path, dot_git_dir, work_tree);
+                cmd.string_arg("ls-tree")
+                    .string_arg("-r")
+                    .string_arg("--name-only")
+                    .string_arg("-z")
+                    .string_arg("--")
+                    .string_arg(treeish);
+
+                RedirectedProcessLaunchSettings launch_settings;
+                launch_settings.encoding = Encoding::Utf8WithNulls;
+                auto maybe_output = cmd_execute_and_capture_output(bdc, cmd, launch_settings);
+                if (auto* output = maybe_output.get())
+                {
+                    if (output->exit_code == 0)
+                    {
+                        result = Strings::split(output->output, '\0');
+                    }
+                }
             }
         }
 
-        return nullopt;
+        return m_pimpl->m_remote_registry_cached_tree_files.emplace(treeish, std::move(result)).first->second;
     }
 
     // returns an error if there was an unexpected error; returns nullopt if the file doesn't exist at the specified

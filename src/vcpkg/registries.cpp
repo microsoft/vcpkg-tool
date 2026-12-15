@@ -176,7 +176,8 @@ namespace
 
         ExpectedL<VersionsTreePathResult> get_stale_versions_tree_path() const
         {
-            if (m_paths.git_find_fetched_remote_registry_commit(m_repo, m_reference))
+            if (const auto* fetched = m_paths.git_find_fetched_remote_registry_commit(m_repo, m_reference);
+                fetched && fetched->has_value())
             {
                 return get_unstale_stale_versions_tree_path();
             }
@@ -844,7 +845,7 @@ namespace
 
     ExpectedL<bool> GitRegistry::try_append_all_port_names_no_network(std::vector<std::string>& out) const
     {
-        auto maybe_files = m_paths.git_list_remote_registry_cached_tree_files(m_repo, m_reference, FileVersions);
+        const auto& maybe_files = m_paths.git_list_remote_registry_cached_tree_files(m_repo, m_reference, FileVersions);
         const auto* files = maybe_files.get();
         if (!files)
         {
@@ -1293,17 +1294,15 @@ namespace vcpkg
             {
                 remove_unreachable_port_names_by_patterns(result, start_at, patterns);
             }
-            else
-            {
-                // we don't know all names, but we can at least assume the exact match patterns
-                // will be names
-                std::remove_copy_if(patterns.begin(),
-                                    patterns.end(),
-                                    std::back_inserter(result),
-                                    [&](const std::string& package_pattern) -> bool {
-                                        return package_pattern.empty() || package_pattern.back() == '*';
-                                    });
-            }
+
+            // Include exact match patterns as well, since a cached snapshot may predate
+            // a newly configured package or enumeration may have been unavailable.
+            std::remove_copy_if(patterns.begin(),
+                                patterns.end(),
+                                std::back_inserter(result),
+                                [&](const std::string& package_pattern) -> bool {
+                                    return package_pattern.empty() || package_pattern.back() == '*';
+                                });
         }
 
         if (auto registry = default_registry())

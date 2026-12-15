@@ -803,7 +803,7 @@ TEST_CASE ("get_all_port_names", "[registries]")
     // no network has some known ports
     registries.emplace_back(
         make_registry(2,
-                      {"two*"},
+                      {"two*", "twoNotYetCached"},
                       {"hello", "world", "unrelated", "twoRegistry", "abcdefgXXX", "abcXXX", "abcdeXXX"},
                       {"old", "ports", "abcdefgsuper", "twoOld"}));
 
@@ -824,10 +824,16 @@ TEST_CASE ("get_all_port_names", "[registries]")
 
         // All the old ports from the default registry
         // hello, world, notpresent from the first registry (since network was unknown)
-        // twoOld from the second registry
+        // twoNotYetCached, twoOld from the second registry
         CHECK(with_default_registry.get_all_known_reachable_port_names_no_network().value_or_exit(VCPKG_LINE_INFO) ==
-              std::vector<std::string>{
-                  "aDefaultOld", "bDefaultOld", "cDefaultOld", "hello", "notpresent", "twoOld", "world"});
+              std::vector<std::string>{"aDefaultOld",
+                                       "bDefaultOld",
+                                       "cDefaultOld",
+                                       "hello",
+                                       "notpresent",
+                                       "twoNotYetCached",
+                                       "twoOld",
+                                       "world"});
     }
 
     SECTION ("without default registry")
@@ -840,8 +846,8 @@ TEST_CASE ("get_all_port_names", "[registries]")
               std::vector<std::string>{"abc", "abcde", "abcdefg", "hello", "twoRegistry", "world"});
 
         // hello, world, notpresent from the first registry
-        // twoOld from the second registry
+        // twoNotYetCached, twoOld from the second registry
         CHECK(without_default_registry.get_all_known_reachable_port_names_no_network().value_or_exit(VCPKG_LINE_INFO) ==
-              std::vector<std::string>{"hello", "notpresent", "twoOld", "world"});
+              std::vector<std::string>{"hello", "notpresent", "twoNotYetCached", "twoOld", "world"});
     }
 }
