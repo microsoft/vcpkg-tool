@@ -51,7 +51,6 @@ jobs:
         shell: pwsh
         run: |
           git add -u
-          git restore --staged vcpkg-artifacts/.npmrc
           git diff --cached --stat --exit-code
           if ($LASTEXITCODE -ne 0) {
             git config user.name $(git log -1 --pretty=format:'%an')
