@@ -1123,20 +1123,22 @@ namespace vcpkg
     }
 
     const ExpectedL<std::string>& VcpkgPaths::git_fetch_from_remote_registry(StringView repo,
-                                                                             StringView reference) const
+                                                                             StringView reference,
+                                                                             GitRegistryFetchKind kind) const
     {
         const auto tracking_ref = RemoteRegistryTrackingRef::from_repo_and_reference(get_filesystem(), repo, reference);
         const auto record = [&](ExpectedL<std::string>&& result) -> const ExpectedL<std::string>& {
             return m_pimpl->m_remote_registry_fetches.insert_or_assign(tracking_ref, std::move(result)).first->second;
         };
         RegistriesObjectFormat object_format;
-        if (is_git_sha(reference))
+        if (kind == GitRegistryFetchKind::Baseline)
         {
             object_format = registries_object_format_from_sha(reference);
         }
-        else if (auto cached = git_find_remote_registry_cached_commit(repo, reference))
+        else if (const auto cached = git_find_remote_registry_cached_commit(repo, reference);
+                 const auto* commit = cached.get())
         {
-            object_format = registries_object_format_from_sha(cached.value_or_exit(VCPKG_LINE_INFO));
+            object_format = registries_object_format_from_sha(*commit);
         }
         else
         {
@@ -1148,6 +1150,7 @@ namespace vcpkg
                 return record(LocalizedString::from_raw(bdc.to_string()));
             }
 
+            // A configured reference that looks like an object ID can still be a branch or tag name.
             auto ls_remote = Command{*git_tool_path};
             ls_remote.string_arg("ls-remote").string_arg("--").string_arg(repo);
             auto maybe_ls_remote_output = cmd_execute_and_capture_output(bdc, ls_remote);
@@ -1176,6 +1179,11 @@ namespace vcpkg
             {
                 object_format = registries_object_format_from_sha(*remote_sha);
             }
+            else if (is_git_sha(reference))
+            {
+                // A server can allow fetching by object ID without advertising any refs.
+                object_format = registries_object_format_from_sha(reference);
+            }
             else
             {
                 bdc.report_error_with_log(
@@ -1198,18 +1206,8 @@ namespace vcpkg
                                                                              StringView reference) const
     {
         const auto& fs = get_filesystem();
-        if (is_git_sha(reference))
-        {
-            const auto& dot_git_dir = registries_object_format_from_sha(reference) == RegistriesObjectFormat::Sha256
-                                          ? m_pimpl->m_registries_sha256_dot_git_dir
-                                          : m_pimpl->m_registries_dot_git_dir;
-            if (!fs.exists(dot_git_dir, IgnoreErrors{}))
-            {
-                return nullopt;
-            }
-        }
-        else if (!fs.exists(m_pimpl->m_registries_dot_git_dir, IgnoreErrors{}) &&
-                 !fs.exists(m_pimpl->m_registries_sha256_dot_git_dir, IgnoreErrors{}))
+        if (!fs.exists(m_pimpl->m_registries_dot_git_dir, IgnoreErrors{}) &&
+            !fs.exists(m_pimpl->m_registries_sha256_dot_git_dir, IgnoreErrors{}))
         {
             return nullopt;
         }
@@ -1248,13 +1246,6 @@ namespace vcpkg
 
             return nullopt;
         };
-
-        if (is_git_sha(reference))
-        {
-            return registries_object_format_from_sha(reference) == RegistriesObjectFormat::Sha256
-                       ? lookup(m_pimpl->m_registries_sha256_dot_git_dir, m_pimpl->m_registries_sha256_work_tree_dir)
-                       : lookup(m_pimpl->m_registries_dot_git_dir, m_pimpl->m_registries_work_tree_dir);
-        }
 
         auto result = lookup(m_pimpl->m_registries_dot_git_dir, m_pimpl->m_registries_work_tree_dir);
         if (result)

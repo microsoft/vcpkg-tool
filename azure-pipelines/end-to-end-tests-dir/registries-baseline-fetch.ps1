@@ -206,7 +206,8 @@ if ($baselineMatches -ne 1) {
 }
 
 # Verify step 3a created a tracking ref pointing at $orphanBaselineCommit
-$trackingRefs = git --git-dir "$env:X_VCPKG_REGISTRIES_CACHE/git-sha1/.git" for-each-ref --format='%(objectname)' 'refs/vcpkg/'
+$objectFormat = if ($orphanBaselineCommit.Length -eq 64) { 'sha256' } else { 'sha1' }
+$trackingRefs = git --git-dir "$env:X_VCPKG_REGISTRIES_CACHE/git-$objectFormat/.git" for-each-ref --format='%(objectname)' 'refs/vcpkg/'
 Throw-IfFailed
 if (-not ($trackingRefs -contains $orphanBaselineCommit)) {
     throw "Case 3: expected a refs/vcpkg/ tracking ref pointing to $orphanBaselineCommit, got:`n$($trackingRefs -join "`n")"
@@ -240,7 +241,7 @@ Set-Content -LiteralPath "$manifestDir/vcpkg-configuration.json" -Value (Convert
             'kind' = 'git'
             'repository' = $gitRegistryUpstream
             'reference' = 'HEAD'
-            'baseline' = '1111111111111111111111111111111111111111'
+            'baseline' = '1' * $mainBaselineCommit.Length
             'packages' = @('vcpkg-internal-e2e-test-port')
         }
     )

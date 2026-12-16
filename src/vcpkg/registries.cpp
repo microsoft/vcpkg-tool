@@ -789,7 +789,8 @@ namespace
                     {
                         fetched = true;
                         msg::println(msgFetchingBaselineInfo, msg::package_name = m_repo);
-                        maybe_commit = &m_paths.git_fetch_from_remote_registry(m_repo, m_baseline_identifier);
+                        maybe_commit = &m_paths.git_fetch_from_remote_registry(
+                            m_repo, m_baseline_identifier, VcpkgPaths::GitRegistryFetchKind::Baseline);
                     }
 
                     if (!*maybe_commit)
