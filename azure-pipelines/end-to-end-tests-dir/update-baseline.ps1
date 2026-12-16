@@ -371,3 +371,27 @@ Throw-IfNonContains -Actual $out -Expected "shared-port:${HostE2ETriplet}: new: 
 Throw-IfContains -Actual $out -Expected "shared-port:${HostE2ETriplet}: 1.0.0 -> 2.0.1"
 Throw-IfNonContains -Actual $out -Expected "shared-port:${Triplet}: 1.0.0 -> 2.0.0"
 Throw-IfContains -Actual $out -Expected 'shared-port: 1.0.0 -> 2.0.0'
+
+Write-Trace 'test duplicate repository/reference declarations only fetch once'
+$manifestDir = Join-Path $TestingRoot 'deduplicated-git-fetches'
+New-TestManifest -Path $manifestDir -Dependencies @('direct-port') -Configuration ([ordered]@{
+    'default-registry' = New-DefaultGitRegistryConfiguration -Repository $primaryRegistry.Path -Baseline $primaryOldBaseline
+    'registries' = @(
+        (New-GitRegistryConfiguration -Repository $primaryRegistry.Path -Baseline $primaryOldBaseline -Packages @('direct-port')),
+        (New-GitRegistryConfiguration -Repository $primaryRegistry.Path -Baseline $primaryOldBaseline -Packages @('transitive-port'))
+    )
+})
+
+$out = Run-VcpkgAndCaptureOutput x-update-baseline @commonArgs --dry-run "--x-manifest-root=$manifestDir"
+Throw-IfFailed
+$fetchLine = "Fetching registry information from $($primaryRegistry.Path) (HEAD)..."
+$fetchMatches = ([regex]::Matches($out, [regex]::Escape($fetchLine))).Count
+if ($fetchMatches -ne 1) {
+    throw "Expected 1 fetch for $($primaryRegistry.Path), got $fetchMatches`n$out"
+}
+$updateLine = "updated registry '$($primaryRegistry.Path)': $primaryOldBaseline -> $primaryNewBaseline"
+$updateMatches = ([regex]::Matches($out, [regex]::Escape($updateLine))).Count
+if ($updateMatches -ne 3) {
+    throw "Expected 3 updated registry lines for $($primaryRegistry.Path), got $updateMatches`n$out"
+}
+

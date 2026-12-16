@@ -25,18 +25,10 @@ using namespace vcpkg;
 
 namespace
 {
-    void set_common_curl_easy_options(CurlEasyHandle& easy_handle, StringView url, const CurlHeaders& request_headers)
+    // Options every curl transfer needs, whichever direction it goes: proxy header handling and the TLS settings
+    // users configure through the environment (CURL_CA_BUNDLE, VCPKG_SSL_REVOKE_BEST_EFFORT).
+    void set_common_curl_connection_options(CURL* curl)
     {
-        auto* curl = easy_handle.get();
-        vcpkg_curl_easy_setopt(curl, CURLOPT_USERAGENT, vcpkg_curl_user_agent);
-        vcpkg_curl_easy_setopt(curl, CURLOPT_URL, url_encode_spaces(url).c_str());
-        vcpkg_curl_easy_setopt(curl,
-                               CURLOPT_FOLLOWLOCATION,
-                               2L); // Follow redirects, change request method based on HTTP response code.
-                                    // https://curl.se/libcurl/c/CURLOPT_FOLLOWLOCATION.html#CURLFOLLOWOBEYCODE
-        vcpkg_curl_easy_setopt(curl, CURLOPT_HTTPHEADER, request_headers.get());
-        vcpkg_curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
-
         // don't send headers to proxy CONNECT ; this intentionally fails on older versions of libcurl
         vcpkg_curl_easy_setopt(
             curl, static_cast<CURLoption>(229) /* CURLOPT_HEADEROPT */, (1L << 0) /* CURLHEADER_SEPARATE */);
@@ -71,6 +63,20 @@ namespace
             vcpkg_curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, ssl_options);
         }
 #endif
+    }
+
+    void set_common_curl_easy_options(CurlEasyHandle& easy_handle, StringView url, const CurlHeaders& request_headers)
+    {
+        auto* curl = easy_handle.get();
+        vcpkg_curl_easy_setopt(curl, CURLOPT_USERAGENT, vcpkg_curl_user_agent);
+        vcpkg_curl_easy_setopt(curl, CURLOPT_URL, url_encode_spaces(url).c_str());
+        vcpkg_curl_easy_setopt(curl,
+                               CURLOPT_FOLLOWLOCATION,
+                               2L); // Follow redirects, change request method based on HTTP response code.
+                                    // https://curl.se/libcurl/c/CURLOPT_FOLLOWLOCATION.html#CURLFOLLOWOBEYCODE
+        vcpkg_curl_easy_setopt(curl, CURLOPT_HTTPHEADER, request_headers.get());
+        vcpkg_curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+        set_common_curl_connection_options(curl);
     }
 }
 
@@ -410,6 +416,7 @@ namespace vcpkg
         vcpkg_curl_easy_setopt(curl, CURLOPT_READFUNCTION, &read_file_callback);
         vcpkg_curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, static_cast<curl_off_t>(file_size));
         vcpkg_curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &discard_response_callback);
+        set_common_curl_connection_options(curl);
 
         auto result = vcpkg_curl_easy_perform(curl);
         if (result != CURLE_OK)

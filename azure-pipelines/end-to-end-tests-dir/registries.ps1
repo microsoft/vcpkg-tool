@@ -322,61 +322,89 @@ try
 
     Run-Vcpkg install @commonArgs '--feature-flags=registries,manifests' --dry-run
     Throw-IfFailed
-    Require-FileExists $env:X_VCPKG_REGISTRIES_CACHE/git-trees/$vcpkgInternalE2eTestPortGitTree
-    Require-FileExists $env:X_VCPKG_REGISTRIES_CACHE/git-trees/$vcpkgInternalE2eTestPort2GitTree
+    Require-FileExists $env:X_VCPKG_REGISTRIES_CACHE/git-trees/vcpkg-internal-e2e-test-port/$vcpkgInternalE2eTestPortGitTree
+    Require-FileExists $env:X_VCPKG_REGISTRIES_CACHE/git-trees/vcpkg-internal-e2e-test-port2/$vcpkgInternalE2eTestPort2GitTree
     # This is both the selected baseline as well as the current HEAD
     Require-FileExists $env:X_VCPKG_REGISTRIES_CACHE/git-trees/$gitMainRefVersionsObject
     Require-FileExists $env:X_VCPKG_REGISTRIES_CACHE/git-trees/$gitSecondaryRefVersionsObject
-    # Dry run does not create a lockfile
     Require-FileNotExists $installRoot/vcpkg/vcpkg-lock.json
 
     Run-Vcpkg install @commonArgs '--feature-flags=registries,manifests'
     Throw-IfFailed
+    Require-FileNotExists $installRoot/vcpkg/vcpkg-lock.json
 
-    $expectedVcpkgLockJson = "{$(ConvertTo-Json $gitRegistryUpstream):{
-        `"HEAD`" : `"$gitMainBaselineCommit`",
-        `"$gitSecondaryBranch`" : `"$gitSecondaryBaselineCommit`"
-    }}"
+    # Using the cached refs in the registries git repo means we can reinstall without pulling from the upstream registry,
+    # even after deleting both the installed tree and the upstream repository.
+    Remove-Item -Recurse -Force $installRoot -ErrorAction SilentlyContinue
+    Require-FileNotExists $installRoot
+    Remove-Item -Recurse -Force $gitRegistryUpstream -ErrorAction SilentlyContinue
+    Require-FileNotExists $gitRegistryUpstream
 
-    Require-JsonFileEquals $installRoot/vcpkg/vcpkg-lock.json $expectedVcpkgLockJson
+    Run-Vcpkg install @commonArgs '--feature-flags=registries,manifests'
+    Throw-IfFailed
 
-    # Using the lock file means we can reinstall without pulling from the upstream registry
-    $vcpkgConfigurationJson = @{
-        "default-registry" = $null;
+    # Autocomplete should list cached git registry ports via default-registry and wildcard patterns without needing the upstream repo.
+    $autocompleteConfig = @{
+        "default-registry" = @{
+            "kind" = "git";
+            "repository" = $gitRegistryUpstream;
+            "baseline" = $gitMainBaselineCommit;
+        };
         "registries" = @(
             @{
                 "kind" = "git";
-                "repository" = "/"; # An invalid repository
-                "baseline" = $gitMainBaselineCommit;
-                 "packages" = @( "vcpkg-internal-e2e-test-port" )
-            },
-            @{
-                "kind" = "git";
-                "repository" = "/"; # An invalid repository
+                "repository" = $gitRegistryUpstream;
                 "reference" = $gitSecondaryBranch;
                 "baseline" = $gitSecondaryBaselineCommit;
-                 "packages" = @( "vcpkg-internal-e2e-test-port2" )
+                "packages" = @( "vcpkg-internal-e2e-test-port2*" )
             }
         )
+    }
+    Set-Content -Path 'vcpkg-configuration.json' `
+        -Value (ConvertTo-Json -Depth 5 -InputObject $autocompleteConfig)
+    $autocompleteOut = Run-VcpkgAndCaptureOutput autocomplete install vcpkg-internal-e2e-test-
+    Throw-IfFailed
+    Throw-IfNonContains -Actual $autocompleteOut -Expected 'vcpkg-internal-e2e-test-port'
+    Throw-IfNonContains -Actual $autocompleteOut -Expected 'vcpkg-internal-e2e-test-port2'
+
+    # Portable Git is only available on Windows; elsewhere forcing downloads still permits system Git.
+    if ($IsWindows) {
+        $oldDownloads = $env:VCPKG_DOWNLOADS
+        $oldForceDownloaded = $env:VCPKG_FORCE_DOWNLOADED_BINARIES
+        $oldAssetSources = $env:X_VCPKG_ASSET_SOURCES
+        try {
+            $env:VCPKG_DOWNLOADS = Join-Path $TestingRoot 'autocomplete-empty-downloads'
+            $env:VCPKG_FORCE_DOWNLOADED_BINARIES = '1'
+            $env:X_VCPKG_ASSET_SOURCES = 'clear;x-block-origin'
+            $autocompleteOut = Run-VcpkgAndCaptureBoth autocomplete install vcpkg-internal-e2e-test-
+            Throw-IfFailed
+            Throw-IfContains -Actual $autocompleteOut -Expected 'A suitable version of git was not found'
+            Throw-IfContains -Actual $autocompleteOut -Expected 'vcpkg-internal-e2e-test-port'
+        } finally {
+            $env:VCPKG_DOWNLOADS = $oldDownloads
+            $env:VCPKG_FORCE_DOWNLOADED_BINARIES = $oldForceDownloaded
+            $env:X_VCPKG_ASSET_SOURCES = $oldAssetSources
+        }
     }
 
     Set-Content -Path 'vcpkg-configuration.json' `
         -Value (ConvertTo-Json -Depth 5 -InputObject $vcpkgConfigurationJson)
 
-    Remove-Item -Recurse -Force $installRoot -ErrorAction SilentlyContinue
-    Require-FileNotExists $installRoot
-    New-Item -Path $installRoot/vcpkg -ItemType Directory
-    # We pre-seed the install root with a lockfile for the invalid repository, so it isn't actually fetched from
-    $vcpkgLockJson = @{
-        "/" = @{
-            "HEAD" = $gitMainBaselineCommit;
-            $gitSecondaryBranch = $gitSecondaryBaselineCommit
+    # Requesting a version absent from the cached versions database must fall back to fetching from the upstream,
+    # which fails now that the upstream repository has been deleted. (That is, this is showing what happens if the
+    # cached refs mechanism above failed: attempting a re-fetch fails)
+    $vcpkgJson["overrides"] = @(
+        @{
+            "name" = "vcpkg-internal-e2e-test-port";
+            "version-string" = "99.0.0";
         }
-    }
-   New-Item -Path $installRoot/vcpkg/vcpkg-lock.json -ItemType File `
-        -Value (ConvertTo-Json -Depth 5 -InputObject $vcpkgLockJson)
-    Run-Vcpkg install @commonArgs '--feature-flags=registries,manifests'
-    Throw-IfFailed
+    )
+    Set-Content -Path 'vcpkg.json' `
+        -Value (ConvertTo-Json -Depth 5 -InputObject $vcpkgJson)
+    $out = Run-VcpkgAndCaptureOutput install @commonArgs '--feature-flags=registries,manifests' --dry-run
+    Throw-IfNotFailed
+    Throw-IfNonContains -Actual $out -Expected "Fetching registry information from $gitRegistryUpstream (HEAD)..."
+    Throw-IfNonContains -Actual $out -Expected 'does not appear to be a git repository'
 }
 finally
 {
@@ -709,7 +737,7 @@ if ($promisorDelta -gt 4) {
     throw "Promisor fetches grew with file count: delta=$promisorDelta for $($expectedFiles.Count) files"
 }
 
-$extractedTreeDir = Join-Path $buildtreesRoot "versioning_/versions/$v1GitTree"
+$extractedTreeDir = Join-Path $buildtreesRoot "versioning_/versions/tree0-test-port/$v1GitTree"
 foreach ($entry in $expectedFiles.GetEnumerator()) {
     $extractedFile = Join-Path $extractedTreeDir $entry.Key
     Require-FileExists $extractedFile
@@ -725,9 +753,12 @@ New-Item -ItemType Directory -Path $env:X_VCPKG_REGISTRIES_CACHE | Out-Null
 
 $mixedRegistries = @()
 $mixedPortTrees = @{}
+$mixedBaselines = @{}
+$mixedPortNames = @{}
 foreach ($objectFormat in 'sha1', 'sha256') {
     $registry = Join-Path $TestingRoot "registry-$objectFormat"
-    $portName = "mixed-registry-$objectFormat"
+    $portName = 'mixed-registry-' + ('a' * 32) + "-$objectFormat"
+    $mixedPortNames[$objectFormat] = $portName
     $reference = 'registry-test'
     $CurrentTest = "create $objectFormat registry"
     git @gitConfigOptions init "--object-format=$objectFormat" "--initial-branch=$reference" $registry
@@ -768,11 +799,12 @@ foreach ($objectFormat in 'sha1', 'sha256') {
         packages = @($portName)
     }
     $mixedPortTrees[$objectFormat] = $portTree
+    $mixedBaselines[$objectFormat] = $baseline
 }
 
 $mixedManifestDir = Join-Path $TestingRoot 'mixed-registry-manifest'
 New-Item -ItemType Directory -Path $mixedManifestDir | Out-Null
-@{ dependencies = @('mixed-registry-sha1', 'mixed-registry-sha256') } |
+@{ dependencies = @($mixedPortNames['sha1'], $mixedPortNames['sha256']) } |
     ConvertTo-Json | Set-Content "$mixedManifestDir/vcpkg.json"
 @{ 'default-registry' = $null; registries = $mixedRegistries } |
     ConvertTo-Json -Depth 5 | Set-Content "$mixedManifestDir/vcpkg-configuration.json"
@@ -789,12 +821,138 @@ finally {
 
 foreach ($objectFormat in 'sha1', 'sha256') {
     $CurrentTest = "verify $objectFormat registry cache"
-    $cacheGitDir = Join-Path $env:X_VCPKG_REGISTRIES_CACHE "git-$objectFormat/.git"
+    $cacheGitDir = if ($objectFormat -eq 'sha1') {
+        Join-Path $env:X_VCPKG_REGISTRIES_CACHE 'git/.git'
+    } else {
+        Join-Path $env:X_VCPKG_REGISTRIES_CACHE "git-$objectFormat/.git"
+    }
     $actualObjectFormat = git "--git-dir=$cacheGitDir" rev-parse --show-object-format
     Throw-IfFailed
     if ($actualObjectFormat -ne $objectFormat) {
         throw "Expected cache '$cacheGitDir' to use $objectFormat, got '$actualObjectFormat'"
     }
-    Require-FileExists "$env:X_VCPKG_REGISTRIES_CACHE/git-trees/$($mixedPortTrees[$objectFormat])/portfile.cmake"
+    $trackingRefs = @(git "--git-dir=$cacheGitDir" for-each-ref --format='%(objectname)' 'refs/vcpkg/')
+    Throw-IfFailed
+    if ($trackingRefs -notcontains $mixedBaselines[$objectFormat]) {
+        throw "Expected a tracking ref in '$cacheGitDir', got: $($trackingRefs -join ', ')"
+    }
+    $portPathComponent = $mixedPortNames[$objectFormat].Substring(0, 32)
+    Require-FileExists "$env:X_VCPKG_REGISTRIES_CACHE/git-trees/$portPathComponent/$($mixedPortTrees[$objectFormat])/portfile.cmake"
+    Require-FileNotExists "$env:X_VCPKG_REGISTRIES_CACHE/git-trees/$($mixedPortNames[$objectFormat])"
 }
 
+$CurrentTest = 'reuse mixed-format registry tracking refs offline'
+foreach ($objectFormat in 'sha1', 'sha256') {
+    Remove-Item -Recurse -Force (Join-Path $TestingRoot "registry-$objectFormat")
+}
+$out = Run-VcpkgAndCaptureOutput install @commonArgs "--x-manifest-root=$mixedManifestDir" --dry-run
+Throw-IfFailed
+foreach ($registry in $mixedRegistries) {
+    Throw-IfContains -Actual $out -Expected "Fetching registry information from $($registry.repository)"
+    Throw-IfContains -Actual $out -Expected "Fetching baseline information from $($registry.repository)"
+}
+
+# test that git registry fetches do not auto-follow tags into the shared registries cache
+Write-Trace "test git registry fetches do not import tags"
+Refresh-TestRoot
+New-Item -ItemType Directory -Force $env:X_VCPKG_REGISTRIES_CACHE | Out-Null
+$tagRegistryDir = "$TestingRoot/tag-conflict-registry"
+New-Item -Path $tagRegistryDir -ItemType Directory | Out-Null
+$tagRegistryDir = (Get-Item $tagRegistryDir).FullName
+
+Push-Location $tagRegistryDir
+try
+{
+    $CurrentTest = 'git init tag-conflict-registry'
+    git @gitConfigOptions init . --initial-branch=main
+    Throw-IfFailed
+
+    New-Item -Path './versions' -ItemType Directory | Out-Null
+    Set-Content -LiteralPath './versions/baseline.json' -Value '{"default":{}}'
+
+    $CurrentTest = 'git commit initial tagged commit'
+    git @gitConfigOptions add versions/baseline.json
+    Throw-IfFailed
+    git @gitConfigOptions commit -m 'initial commit'
+    Throw-IfFailed
+    git @gitConfigOptions -c tag.gpgSign=false tag rel
+    Throw-IfFailed
+
+    $firstBaseline = (git rev-parse HEAD).Trim()
+    Throw-IfFailed
+
+    Set-Content -LiteralPath './vcpkg.json' -Value '{}'
+    Set-Content -LiteralPath './vcpkg-configuration.json' -Value (ConvertTo-Json -Depth 5 -InputObject @{
+        'default-registry' = @{
+            'kind' = 'git'
+            'baseline' = ''
+            'repository' = $tagRegistryDir
+        }
+    })
+
+    $CurrentTest = 'vcpkg x-update-baseline with rel tag'
+    Run-Vcpkg x-update-baseline
+    Throw-IfFailed
+
+    $configAfterFirst = Get-Content -LiteralPath './vcpkg-configuration.json' | ConvertFrom-Json -AsHashTable
+    if ($configAfterFirst['default-registry']['baseline'] -ne $firstBaseline) {
+        throw "Expected baseline '$firstBaseline', got '$($configAfterFirst['default-registry']['baseline'])'"
+    }
+
+    $cacheGitDir = Join-Path $env:X_VCPKG_REGISTRIES_CACHE 'git/.git'
+    $importedTags = @(git "--git-dir=$cacheGitDir" tag)
+    Throw-IfFailed
+    if ($importedTags.Count -ne 0) {
+        throw "Expected no tags imported into registries cache, found: $($importedTags -join ', ')"
+    }
+
+    # Replace tag `rel` with `rel/2025` (a directory/file conflict if tags were imported)
+    $CurrentTest = 'git replace tag rel with rel/2025'
+    git @gitConfigOptions tag -d rel
+    Throw-IfFailed
+    git @gitConfigOptions commit --allow-empty -m 'second commit'
+    Throw-IfFailed
+    git @gitConfigOptions -c tag.gpgSign=false tag -a -m 'release' rel/2025
+    Throw-IfFailed
+
+    $secondBaseline = (git rev-parse HEAD).Trim()
+    Throw-IfFailed
+
+    $CurrentTest = 'vcpkg x-update-baseline with rel/2025 tag'
+    Run-Vcpkg x-update-baseline
+    Throw-IfFailed
+
+    $configAfterSecond = Get-Content -LiteralPath './vcpkg-configuration.json' | ConvertFrom-Json -AsHashTable
+    if ($configAfterSecond['default-registry']['baseline'] -ne $secondBaseline) {
+        throw "Expected baseline '$secondBaseline', got '$($configAfterSecond['default-registry']['baseline'])'"
+    }
+
+    # Also verify an explicit tag reference still fetches without importing tags into refs/tags/
+    Set-Content -LiteralPath './vcpkg-configuration.json' -Value (ConvertTo-Json -Depth 5 -InputObject @{
+        'default-registry' = @{
+            'kind' = 'git'
+            'baseline' = ''
+            'repository' = $tagRegistryDir
+            'reference' = 'rel/2025'
+        }
+    })
+
+    $CurrentTest = 'vcpkg x-update-baseline with explicit tag reference'
+    Run-Vcpkg x-update-baseline
+    Throw-IfFailed
+
+    $configAfterTagRef = Get-Content -LiteralPath './vcpkg-configuration.json' | ConvertFrom-Json -AsHashTable
+    if ($configAfterTagRef['default-registry']['baseline'] -ne $secondBaseline) {
+        throw "Expected baseline '$secondBaseline' for tag reference, got '$($configAfterTagRef['default-registry']['baseline'])'"
+    }
+
+    $importedTagsAfter = @(git "--git-dir=$cacheGitDir" tag)
+    Throw-IfFailed
+    if ($importedTagsAfter.Count -ne 0) {
+        throw "Expected no tags imported into registries cache after tag ref fetch, found: $($importedTagsAfter -join ', ')"
+    }
+}
+finally
+{
+    Pop-Location
+}

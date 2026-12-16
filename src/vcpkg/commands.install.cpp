@@ -1536,8 +1536,6 @@ namespace vcpkg
             Checks::exit_success(VCPKG_LINE_INFO);
         }
 
-        paths.flush_lockfile();
-
         track_install_plan(action_plan);
         install_preclear_plan_packages(paths, action_plan);
 
