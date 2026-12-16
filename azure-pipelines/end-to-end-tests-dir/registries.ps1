@@ -750,6 +750,10 @@ foreach ($entry in $expectedFiles.GetEnumerator()) {
 Write-Trace "test SHA-1 and SHA-256 Git registries sharing a fresh cache"
 Refresh-TestRoot
 New-Item -ItemType Directory -Path $env:X_VCPKG_REGISTRIES_CACHE | Out-Null
+$CurrentTest = 'create legacy registry cache with a SHA-256 default'
+$legacyCache = Join-Path $env:X_VCPKG_REGISTRIES_CACHE 'git'
+git @gitConfigOptions init --object-format=sha256 $legacyCache
+Throw-IfFailed
 
 $mixedRegistries = @()
 $mixedPortTrees = @{}
@@ -821,11 +825,7 @@ finally {
 
 foreach ($objectFormat in 'sha1', 'sha256') {
     $CurrentTest = "verify $objectFormat registry cache"
-    $cacheGitDir = if ($objectFormat -eq 'sha1') {
-        Join-Path $env:X_VCPKG_REGISTRIES_CACHE 'git/.git'
-    } else {
-        Join-Path $env:X_VCPKG_REGISTRIES_CACHE "git-$objectFormat/.git"
-    }
+    $cacheGitDir = Join-Path $env:X_VCPKG_REGISTRIES_CACHE "git-$objectFormat/.git"
     $actualObjectFormat = git "--git-dir=$cacheGitDir" rev-parse --show-object-format
     Throw-IfFailed
     if ($actualObjectFormat -ne $objectFormat) {
@@ -899,7 +899,7 @@ try
         throw "Expected baseline '$firstBaseline', got '$($configAfterFirst['default-registry']['baseline'])'"
     }
 
-    $cacheGitDir = Join-Path $env:X_VCPKG_REGISTRIES_CACHE 'git/.git'
+    $cacheGitDir = Join-Path $env:X_VCPKG_REGISTRIES_CACHE 'git-sha1/.git'
     $importedTags = @(git "--git-dir=$cacheGitDir" tag)
     Throw-IfFailed
     if ($importedTags.Count -ne 0) {

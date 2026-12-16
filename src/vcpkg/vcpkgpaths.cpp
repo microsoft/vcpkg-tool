@@ -482,9 +482,9 @@ namespace vcpkg
             , m_global_config(bundle.read_only ? get_user_configuration_home().value_or_exit(VCPKG_LINE_INFO) /
                                                      "vcpkg-configuration.json"
                                                : root / "vcpkg-configuration.json")
-            // Keep the existing shared cache path for SHA-1 registries.
-            , m_registries_work_tree_dir(m_registries_cache / "git")
-            , m_registries_dot_git_dir(m_registries_cache / "git" / ".git")
+            // The legacy "git" cache was initialized without --object-format, so it may be SHA-256.
+            , m_registries_work_tree_dir(m_registries_cache / "git-sha1")
+            , m_registries_dot_git_dir(m_registries_work_tree_dir / ".git")
             , m_registries_sha256_work_tree_dir(m_registries_cache / "git-sha256")
             , m_registries_sha256_dot_git_dir(m_registries_cache / "git-sha256" / ".git")
             , m_registries_git_trees(m_registries_cache / "git-trees")

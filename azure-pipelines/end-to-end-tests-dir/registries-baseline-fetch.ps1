@@ -206,7 +206,7 @@ if ($baselineMatches -ne 1) {
 }
 
 # Verify step 3a created a tracking ref pointing at $orphanBaselineCommit
-$trackingRefs = git --git-dir "$env:X_VCPKG_REGISTRIES_CACHE/git/.git" for-each-ref --format='%(objectname)' 'refs/vcpkg/'
+$trackingRefs = git --git-dir "$env:X_VCPKG_REGISTRIES_CACHE/git-sha1/.git" for-each-ref --format='%(objectname)' 'refs/vcpkg/'
 Throw-IfFailed
 if (-not ($trackingRefs -contains $orphanBaselineCommit)) {
     throw "Case 3: expected a refs/vcpkg/ tracking ref pointing to $orphanBaselineCommit, got:`n$($trackingRefs -join "`n")"
