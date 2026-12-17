@@ -2,6 +2,7 @@
 #include <vcpkg/base/fmt.h>
 #include <vcpkg/base/git.h>
 #include <vcpkg/base/hash.h>
+#include <vcpkg/base/message_sinks.h>
 #include <vcpkg/base/messages.h>
 #include <vcpkg/base/parse.h>
 #include <vcpkg/base/strings.h>
@@ -260,6 +261,40 @@ namespace vcpkg
         return result;
     }
 
+    Optional<std::vector<GitLSTreeEntry>> get_git_directory_trees(DiagnosticContext& context,
+                                                                  const Filesystem& fs,
+                                                                  const Path& git_exe,
+                                                                  const Path& directory_trees_root)
+    {
+        const auto maybe_prefix = git_prefix(context, git_exe, directory_trees_root);
+        if (const auto* prefix = maybe_prefix.get())
+        {
+            const auto locator = GitRepoLocator{GitRepoLocatorKind::CurrentDirectory, directory_trees_root};
+            const auto maybe_index_file = git_index_file(context, fs, git_exe, locator);
+            if (const auto* index_file = maybe_index_file.get())
+            {
+                TempFileDeleter temp_index_file{fs,
+                                                fmt::format("{}_vcpkg_{}.tmp", index_file->native(), get_process_id())};
+                if (fs.copy_file(context, *index_file, temp_index_file.path, CopyOptions::overwrite_existing) &&
+                    git_add_with_index(context, git_exe, directory_trees_root, temp_index_file.path))
+                {
+                    auto maybe_outer_tree_sha = git_write_index_tree(context, git_exe, locator, temp_index_file.path);
+                    if (const auto* outer_tree_sha = maybe_outer_tree_sha.get())
+                    {
+                        return git_ls_tree(context, git_exe, locator, fmt::format("{}:{}", *outer_tree_sha, *prefix));
+                    }
+                }
+            }
+        }
+
+        context.report(DiagnosticLine{DiagKind::Note, msg::format(msgWhileGettingLocalTreeIshObjectsForPorts)});
+        return nullopt;
+    }
+
+    // Extracts a single git tree object into `destination` by running `git read-tree --reset -u`
+    // against a PID-scoped temporary work-tree and temporary index file (so concurrent vcpkg
+    // processes cannot collide or modify the repository's real index), then atomically publishing
+    // the directory with `rename_or_delete`.
     bool git_extract_tree(DiagnosticContext& context,
                           const Filesystem& fs,
                           const Path& git_exe,
@@ -311,6 +346,179 @@ namespace vcpkg
         }
 
         return false;
+    }
+
+    // Extracts multiple git tree objects in a single `git read-tree` pass. After filtering out
+    // invalid SHAs, duplicate destinations, and already-extracted directories, 1-2 remaining trees
+    // are extracted directly with `git_extract_tree` (since the batched path requires 2 git
+    // invocations: `mktree` + `read-tree`). For 3+ remaining trees, this synthesizes a temporary
+    // parent tree via `git mktree --missing` with each requested tree as a numbered subdirectory,
+    // extracts that synthetic tree into a PID-scoped staging directory under `temp_parent`, and
+    // moves each subdirectory into its final destination via `rename_or_delete`.
+    bool git_extract_trees(DiagnosticContext& context,
+                           const Filesystem& fs,
+                           const Path& git_exe,
+                           GitRepoLocator locator,
+                           const Path& temp_parent,
+                           View<GitTreeExtraction> trees)
+    {
+        std::vector<const GitTreeExtraction*> remaining;
+        std::set<Path> seen_destinations;
+        remaining.reserve(trees.size());
+        for (const auto& entry : trees)
+        {
+            if (!is_git_sha(entry.git_tree_sha))
+            {
+                continue;
+            }
+            if (!seen_destinations.insert(entry.destination).second)
+            {
+                continue;
+            }
+            if (fs.exists(entry.destination, IgnoreErrors{}))
+            {
+                continue;
+            }
+            remaining.push_back(&entry);
+        }
+
+        if (remaining.empty())
+        {
+            return true;
+        }
+
+        if (remaining.size() <= 2)
+        {
+            bool succeeded = true;
+            for (const auto* entry : remaining)
+            {
+                if (!git_extract_tree(context, fs, git_exe, locator, entry->destination, entry->git_tree_sha))
+                {
+                    succeeded = false;
+                }
+            }
+            return succeeded;
+        }
+
+        std::string mktree_input;
+        mktree_input.reserve(remaining.size() * 64);
+        for (size_t i = 0; i < remaining.size(); ++i)
+        {
+            fmt::format_to(std::back_inserter(mktree_input), "040000 tree {}\t{}\n", remaining[i]->git_tree_sha, i);
+        }
+
+        // --missing (Git 1.6.1+) allows forming the synthetic tree on treeless partial clones before
+        // the referenced subtrees have been fetched locally.
+        static constexpr StringView mktree_args[] = {StringLiteral{"mktree"}, StringLiteral{"--missing"}};
+        RedirectedProcessLaunchSettings mktree_settings;
+        mktree_settings.stdin_content = std::move(mktree_input);
+        auto mktree_cmd = make_git_command(git_exe, locator, mktree_args);
+        auto maybe_outer_tree_sha = run_cmd_trim(context, mktree_cmd, mktree_settings);
+        const auto* outer_tree_sha = maybe_outer_tree_sha.get();
+        if (!outer_tree_sha)
+        {
+            return false;
+        }
+
+        if (!is_git_sha(*outer_tree_sha))
+        {
+            context.report_error_with_log(
+                *outer_tree_sha, msgGitUnexpectedCommandOutputCmd, msg::command_line = mktree_cmd.command_line());
+            return false;
+        }
+
+        Path batch_dir = temp_parent / fmt::format("batch_{}", get_process_id());
+        fs.remove_all(batch_dir, IgnoreErrors{});
+        if (!git_extract_tree(context, fs, git_exe, locator, batch_dir, *outer_tree_sha))
+        {
+            fs.remove_all(batch_dir, IgnoreErrors{});
+            return false;
+        }
+
+        bool succeeded = true;
+        for (size_t i = 0; i < remaining.size(); ++i)
+        {
+            Path extracted = batch_dir / std::to_string(i);
+            // Git does not materialize empty subtrees in the work tree.
+            if (!fs.create_directories(context, extracted).has_value())
+            {
+                succeeded = false;
+                continue;
+            }
+
+            const auto& dest = remaining[i]->destination;
+            auto parent = dest.parent_path();
+            if (!parent.empty())
+            {
+                if (!fs.create_directories(context, parent).has_value())
+                {
+                    succeeded = false;
+                    continue;
+                }
+            }
+
+            if (!fs.rename_or_delete(context, extracted, dest).has_value())
+            {
+                succeeded = false;
+            }
+        }
+
+        fs.remove_all(batch_dir, IgnoreErrors{});
+        return succeeded;
+    }
+
+    Optional<Path> git_checkout_port(DiagnosticContext& context,
+                                     const Filesystem& fs,
+                                     const Path& git_exe,
+                                     GitRepoLocator locator,
+                                     const Path& output_root,
+                                     StringView port_name,
+                                     StringView git_tree)
+    {
+        // Check out a git tree into the versioned port recipes folder
+        //
+        // Since we are checking a git tree object, all files will be checked out to the root of `work-tree`.
+        // Because of that, it makes sense to use the git hash as the name for the directory.
+        auto destination = output_root / port_name / git_tree;
+        if (fs.exists(destination, IgnoreErrors{}))
+        {
+            return destination;
+        }
+
+        if (git_extract_tree(context, fs, git_exe, locator, destination, git_tree))
+        {
+            return destination;
+        }
+
+        context.report(DiagnosticLine{
+            DiagKind::Note,
+            msg::format(msgWhileCheckingOutPortTreeIsh, msg::package_name = port_name, msg::git_tree_sha = git_tree)});
+        return nullopt;
+    }
+
+    Optional<std::string> git_show(DiagnosticContext& context,
+                                   const Path& git_exe,
+                                   GitRepoLocator locator,
+                                   StringView object)
+    {
+        StringView args[] = {StringLiteral{"show"}, object};
+        auto cmd = make_git_command(git_exe, locator, args);
+        auto maybe_output = cmd_execute_and_capture_output(context, cmd);
+        if (auto output = check_zero_exit_code(context, cmd, maybe_output))
+        {
+            return std::move(*output);
+        }
+
+        return nullopt;
+    }
+
+    Optional<std::string> git_rev_parse(DiagnosticContext& context,
+                                        const Path& git_exe,
+                                        GitRepoLocator locator,
+                                        StringView rev)
+    {
+        StringView args[] = {StringLiteral{"rev-parse"}, rev};
+        return run_cmd_trim(context, make_git_command(git_exe, locator, args));
     }
 
     Optional<std::string> git_merge_base(

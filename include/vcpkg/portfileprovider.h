@@ -88,6 +88,8 @@ namespace vcpkg
 
         virtual ExpectedL<const SourceControlFileAndLocation&> get_control_file(
             const VersionSpec& version_spec) const = 0;
+
+        virtual void prefetch_ports(View<VersionSpec>) const { }
     };
 
     struct IFullVersionedPortfileProvider : IVersionedPortfileProvider

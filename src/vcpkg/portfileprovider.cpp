@@ -501,6 +501,26 @@ namespace vcpkg
                     [](const SourceControlFileAndLocation& x) -> const SourceControlFileAndLocation& { return x; });
             }
 
+            virtual void prefetch_ports(View<VersionSpec> ports) const override
+            {
+                if (ports.size() < 2)
+                {
+                    return;
+                }
+
+                std::vector<VersionSpec> uncached;
+                uncached.reserve(ports.size());
+                for (const auto& spec : ports)
+                {
+                    if (m_control_cache.find(spec) == m_control_cache.end())
+                    {
+                        uncached.push_back(spec);
+                    }
+                }
+
+                m_registry_set.prefetch_ports(uncached);
+            }
+
             virtual void load_all_control_files(
                 std::map<std::string, const SourceControlFileAndLocation*>& out) const override
             {

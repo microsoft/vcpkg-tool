@@ -110,12 +110,52 @@ namespace vcpkg
                                                       GitRepoLocator locator,
                                                       StringView treeish);
 
+    Optional<std::vector<GitLSTreeEntry>> get_git_directory_trees(DiagnosticContext& context,
+                                                                  const Filesystem& fs,
+                                                                  const Path& git_exe,
+                                                                  const Path& directory_trees_root);
+
+    struct GitTreeExtraction
+    {
+        Path destination;
+        std::string git_tree_sha;
+    };
+
     bool git_extract_tree(DiagnosticContext& context,
                           const Filesystem& fs,
                           const Path& git_exe,
                           GitRepoLocator locator,
                           const Path& destination,
                           StringView treeish);
+
+    bool git_extract_trees(DiagnosticContext& context,
+                           const Filesystem& fs,
+                           const Path& git_exe,
+                           GitRepoLocator locator,
+                           const Path& temp_parent,
+                           View<GitTreeExtraction> trees);
+
+    // Extracts a port's git tree into `<output_root>/<port_name>/<git_tree>`, reusing an existing
+    // directory if already present and reporting port-specific context on failure. Unlike
+    // `git_extract_tree`, this owns the `<port_name>/<git_tree>` cache layout, existence check,
+    // and port checkout diagnostic note.
+    Optional<Path> git_checkout_port(DiagnosticContext& context,
+                                     const Filesystem& fs,
+                                     const Path& git_exe,
+                                     GitRepoLocator locator,
+                                     const Path& output_root,
+                                     StringView port_name,
+                                     StringView git_tree);
+
+    Optional<std::string> git_show(DiagnosticContext& context,
+                                   const Path& git_exe,
+                                   GitRepoLocator locator,
+                                   StringView object);
+
+    Optional<std::string> git_rev_parse(DiagnosticContext& context,
+                                        const Path& git_exe,
+                                        GitRepoLocator locator,
+                                        StringView rev);
 
     Optional<std::string> git_merge_base(DiagnosticContext& context,
                                          const Path& git_exe,

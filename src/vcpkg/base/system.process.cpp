@@ -2307,9 +2307,22 @@ namespace vcpkg
                 .append_raw(' ')
                 .append(msg::format(msgProgramPathReturnedNonzeroExitCode, msg::exit_code = exit.exit_code));
         // add the output iff it was not already echoed in debug
-        if (echo_in_debug == EchoInDebug::Hide || !Debug::g_debugging)
+        if ((echo_in_debug == EchoInDebug::Hide || !Debug::g_debugging) && !exit.output.empty())
         {
-            error_line.append_raw('\n').append_raw(exit.output);
+            // remove the last newline that DiagnosticContext adds back, additional newlines preserved
+            // in case that's meaningful to figure out why the command failed
+            size_t output_size = exit.output.size();
+            if (output_size != 0 && exit.output[output_size - 1] == '\n')
+            {
+                --output_size;
+            }
+
+            if (output_size != 0 && exit.output[output_size - 1] == '\r')
+            {
+                --output_size;
+            }
+
+            error_line.append_raw('\n').append_raw(StringView{exit.output.data(), output_size});
         }
 
         context.report(DiagnosticLine{kind, std::move(error_line)});

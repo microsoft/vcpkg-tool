@@ -7,6 +7,7 @@
 
 #include <vcpkg/configuration.h>
 #include <vcpkg/documentation.h>
+#include <vcpkg/tools.h>
 #include <vcpkg/vcpkgpaths.h>
 
 namespace
@@ -673,52 +674,60 @@ namespace
 
 namespace vcpkg
 {
-    static ExpectedL<Optional<std::string>> get_baseline_from_git_repo(const VcpkgPaths& paths,
-                                                                       StringView url,
-                                                                       StringView reference)
+    static Optional<std::string> get_baseline_from_git_repo(DiagnosticContext& context,
+                                                            const VcpkgPaths& paths,
+                                                            StringView url,
+                                                            StringView reference)
     {
         const ExpectedL<std::string>* maybe_commit = paths.git_find_fetched_remote_registry_commit(url, reference);
         if (!maybe_commit)
         {
-            msg::println(msgFetchingRegistryInfo, msg::url = url, msg::value = reference);
-            maybe_commit = &paths.git_fetch_from_remote_registry(url, reference);
+            context.statusln(msg::format(msgFetchingRegistryInfo, msg::url = url, msg::value = reference));
+            maybe_commit = &paths.git_fetch_from_remote_registry(context, url, reference);
         }
 
-        return maybe_commit->map([](const std::string& commit_id) { return Optional<std::string>(commit_id); });
+        if (const auto* commit = maybe_commit->get())
+        {
+            return *commit;
+        }
+
+        context.report_error(maybe_commit->error());
+        return nullopt;
     }
 
-    ExpectedL<Optional<std::string>> RegistryConfig::get_latest_baseline(const VcpkgPaths& paths) const
+    bool RegistryConfig::get_latest_baseline(DiagnosticContext& context,
+                                             const VcpkgPaths& paths,
+                                             Optional<std::string>& out) const
     {
         if (kind == JsonIdGit)
         {
-            return get_baseline_from_git_repo(paths, repo.value_or_exit(VCPKG_LINE_INFO), reference.value_or("HEAD"));
+            out = get_baseline_from_git_repo(
+                context, paths, repo.value_or_exit(VCPKG_LINE_INFO), reference.value_or("HEAD"));
+            return out.has_value();
         }
-        else if (kind == JsonIdBuiltin)
+
+        if (kind == JsonIdBuiltin)
         {
             if (paths.use_git_default_registry())
             {
-                return get_baseline_from_git_repo(paths, builtin_registry_git_url, reference.value_or("HEAD"));
+                out = get_baseline_from_git_repo(context, paths, builtin_registry_git_url, reference.value_or("HEAD"));
+                return out.has_value();
             }
-            else
+
+            // use the vcpkg git repository sha from the user's machine
+            out = paths.get_current_git_sha(context);
+            if (out.has_value())
             {
-                // use the vcpkg git repository sha from the user's machine
-                auto res = paths.get_current_git_sha();
-                if (auto p = res.get())
-                {
-                    return Optional<std::string>(std::move(*p));
-                }
-                else
-                {
-                    return msg::format(msgUpdateBaselineLocalGitError, msg::path = paths.root)
-                        .append_raw('\n')
-                        .append_raw(Strings::trim(res.error()));
-                }
+                return true;
             }
+
+            context.report(
+                DiagnosticLine{DiagKind::Note, paths.root, msg::format(msgWhileGettingLocalBuiltinBaseline)});
+            return false;
         }
-        else
-        {
-            return baseline;
-        }
+
+        out = baseline;
+        return true;
     }
 
     StringView RegistryConfig::pretty_location() const
@@ -879,7 +888,8 @@ namespace vcpkg
         return maybe_configuration;
     }
 
-    static std::unique_ptr<RegistryImplementation> instantiate_rconfig(const VcpkgPaths& paths,
+    static std::unique_ptr<RegistryImplementation> instantiate_rconfig(DiagnosticContext& context,
+                                                                       const VcpkgPaths& paths,
                                                                        const RegistryConfig& config,
                                                                        const Path& config_dir)
     {
@@ -887,33 +897,33 @@ namespace vcpkg
         {
             if (*k == JsonIdBuiltin)
             {
-                return make_builtin_registry(paths, config.baseline.value_or_exit(VCPKG_LINE_INFO));
+                return make_builtin_registry(context, paths, config.baseline.value_or_exit(VCPKG_LINE_INFO));
             }
-            else if (*k == JsonIdGit)
+
+            if (*k == JsonIdGit)
             {
-                return make_git_registry(paths,
+                return make_git_registry(context,
+                                         paths,
                                          config.repo.value_or_exit(VCPKG_LINE_INFO),
                                          config.reference.value_or("HEAD"),
                                          config.baseline.value_or_exit(VCPKG_LINE_INFO));
             }
-            else if (*k == JsonIdFilesystem)
+
+            if (*k == JsonIdFilesystem)
             {
                 return make_filesystem_registry(paths.get_filesystem(),
                                                 config_dir / config.path.value_or_exit(VCPKG_LINE_INFO),
                                                 config.baseline.value_or(""));
             }
-            else
-            {
-                Checks::unreachable(VCPKG_LINE_INFO);
-            }
+
+            Checks::unreachable(VCPKG_LINE_INFO);
         }
-        else
-        {
-            return nullptr;
-        }
+
+        return nullptr;
     }
 
-    std::unique_ptr<RegistrySet> Configuration::instantiate_registry_set(const VcpkgPaths& paths,
+    std::unique_ptr<RegistrySet> Configuration::instantiate_registry_set(DiagnosticContext& context,
+                                                                         const VcpkgPaths& paths,
                                                                          const Path& config_dir) const
     {
         std::vector<Registry> r_impls;
@@ -922,11 +932,30 @@ namespace vcpkg
             // packages will be null for artifact registries
             if (auto p = reg.packages.get())
             {
-                r_impls.emplace_back(std::vector<std::string>(*p), instantiate_rconfig(paths, reg, config_dir));
+                auto impl = instantiate_rconfig(context, paths, reg, config_dir);
+                if (!impl)
+                {
+                    return nullptr;
+                }
+
+                r_impls.emplace_back(std::vector<std::string>(*p), std::move(impl));
             }
         }
-        auto reg1 =
-            default_reg ? instantiate_rconfig(paths, *default_reg.get(), config_dir) : make_builtin_registry(paths);
+
+        std::unique_ptr<RegistryImplementation> reg1;
+        if (const auto* default_reg_ptr = default_reg.get())
+        {
+            reg1 = instantiate_rconfig(context, paths, *default_reg_ptr, config_dir);
+            if (!reg1 && default_reg_ptr->kind.has_value())
+            {
+                return nullptr;
+            }
+        }
+        else
+        {
+            reg1 = make_builtin_registry(paths);
+        }
+
         return std::make_unique<RegistrySet>(std::move(reg1), std::move(r_impls));
     }
 

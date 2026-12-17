@@ -1,5 +1,6 @@
 #pragma once
 
+#include <vcpkg/base/fwd/diagnostics.h>
 #include <vcpkg/base/fwd/expected.h>
 #include <vcpkg/base/fwd/files.h>
 #include <vcpkg/base/fwd/json.h>
@@ -57,6 +58,9 @@ namespace vcpkg
         // Otherwise, the Optional is disengaged.
         virtual ExpectedL<Optional<Version>> get_baseline_version(StringView port_name) const = 0;
 
+        // Best-effort hint to batch-extract multiple port versions ahead of individual try_load_port calls.
+        virtual void prefetch_ports(View<VersionSpec>) const { }
+
         virtual ~RegistryImplementation() = default;
     };
 
@@ -99,6 +103,8 @@ namespace vcpkg
 
         ExpectedL<Optional<Version>> baseline_for_port(StringView port_name) const;
 
+        void prefetch_ports(View<VersionSpec> ports) const;
+
         View<Registry> registries() const { return registries_; }
 
         const RegistryImplementation* default_registry() const { return default_registry_.get(); }
@@ -122,8 +128,11 @@ namespace vcpkg
     };
 
     std::unique_ptr<RegistryImplementation> make_builtin_registry(const VcpkgPaths& paths);
-    std::unique_ptr<RegistryImplementation> make_builtin_registry(const VcpkgPaths& paths, std::string baseline);
-    std::unique_ptr<RegistryImplementation> make_git_registry(const VcpkgPaths& paths,
+    std::unique_ptr<RegistryImplementation> make_builtin_registry(DiagnosticContext& context,
+                                                                  const VcpkgPaths& paths,
+                                                                  std::string baseline);
+    std::unique_ptr<RegistryImplementation> make_git_registry(DiagnosticContext& context,
+                                                              const VcpkgPaths& paths,
                                                               std::string repo,
                                                               std::string reference,
                                                               std::string baseline);
@@ -181,6 +190,15 @@ namespace vcpkg
         const ReadOnlyFilesystem& fs, const Path& registry_versions, StringView port_name, const Path& registry_root);
 
     ExpectedL<std::map<std::string, Version, std::less<>>> get_builtin_baseline(const VcpkgPaths& paths);
+
+    // runs `git fetch {repo} {reference}`, records a local tracking ref, and returns the hash of that ref.
+    // Use {reference} of "HEAD" for the default branch.
+    Optional<std::string> git_fetch_from_remote_registry(DiagnosticContext& context,
+                                                         const Filesystem& fs,
+                                                         const Path& git_exe,
+                                                         const Path& registries_cache,
+                                                         StringView repo,
+                                                         StringView reference);
 
     // Returns the effective match length of the package pattern `pattern` against `name`.
     // No match is 0, exact match is SIZE_MAX, wildcard match is the length of the pattern.

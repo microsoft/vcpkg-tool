@@ -2,8 +2,68 @@
 
 #include <vcpkg/base/files.h>
 #include <vcpkg/base/git.h>
+#include <vcpkg/base/system.process.h>
 
 using namespace vcpkg;
+
+TEST_CASE ("git_extract_trees materializes empty trees", "[git]")
+{
+    auto& fs = real_filesystem;
+    auto git_paths = fs.find_from_PATH("git");
+    if (git_paths.empty())
+    {
+        WARN("git is required for this test");
+        return;
+    }
+
+    const auto git_exe = git_paths.front();
+    const auto test_root = Test::base_temporary_directory() / "git-extract-trees";
+    const auto repo = test_root / "repo";
+    const auto output = test_root / "output";
+    fs.remove_all(test_root, VCPKG_LINE_INFO);
+    fs.create_directories(test_root, VCPKG_LINE_INFO);
+
+    auto run_git = [&](Command cmd, StringView input = {}) {
+        RedirectedProcessLaunchSettings settings;
+        settings.stdin_content = input.to_string();
+        auto result = cmd_execute_and_capture_output(cmd, settings).value_or_exit(VCPKG_LINE_INFO);
+        REQUIRE(result.exit_code == 0);
+        Strings::inplace_trim(result.output);
+        return std::move(result.output);
+    };
+
+    run_git(Command(git_exe).string_arg("init").string_arg("--bare").string_arg(repo));
+    auto git_cmd = Command(git_exe).string_arg("--git-dir").string_arg(repo);
+    auto blob = run_git(Command(git_cmd).string_arg("hash-object").string_arg("-w").string_arg("--stdin"), "contents");
+    auto tree = run_git(Command(git_cmd).string_arg("mktree"), fmt::format("100644 blob {}\tfile\n", blob));
+    auto empty = run_git(Command(git_cmd).string_arg("mktree"));
+    GitRepoLocator locator{GitRepoLocatorKind::DotGitDir, repo};
+
+    auto cached = output / "cached";
+    fs.create_directories(cached, VCPKG_LINE_INFO);
+    fs.write_contents(cached / "existing", "keep", VCPKG_LINE_INFO);
+    const auto empty_output = output / "empty";
+    const auto nested_empty_output = output / "nested" / "empty";
+    const auto tree_output = output / "tree";
+    GitTreeExtraction extractions[] = {
+        {cached, empty},
+        {empty_output, empty},
+        {tree_output, tree},
+        {nested_empty_output, empty},
+    };
+    FullyBufferedDiagnosticContext context;
+    REQUIRE(git_extract_trees(context, fs, git_exe, locator, output, extractions));
+    REQUIRE(context.empty());
+    CHECK(fs.is_directory(empty_output));
+    CHECK(fs.is_directory(nested_empty_output));
+    CHECK(fs.is_regular_file(tree_output / "file"));
+    CHECK(fs.read_contents(tree_output / "file", VCPKG_LINE_INFO) == "contents");
+    CHECK(fs.read_contents(cached / "existing", VCPKG_LINE_INFO) == "keep");
+    REQUIRE(git_extract_trees(context, fs, git_exe, locator, output, extractions));
+    CHECK(context.empty());
+
+    fs.remove_all(test_root, VCPKG_LINE_INFO);
+}
 
 TEST_CASE ("parse_git_ls_tree_output", "[git]")
 {

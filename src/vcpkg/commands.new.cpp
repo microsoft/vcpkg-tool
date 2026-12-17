@@ -181,7 +181,7 @@ namespace vcpkg
 
         if (!configuration.default_reg.has_value())
         {
-            auto maybe_current_builtin_sha = paths.get_current_git_sha();
+            auto maybe_current_builtin_sha = paths.get_current_git_sha(status_only_diagnostic_context);
             if (auto current_builtin_sha = maybe_current_builtin_sha.get())
             {
                 RegistryConfig default_registry;
