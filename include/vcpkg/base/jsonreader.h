@@ -307,6 +307,13 @@ namespace vcpkg::Json
         static const NaturalNumberDeserializer instance;
     };
 
+    struct NonNegativeNumberDeserializer final : IDeserializer<double>
+    {
+        LocalizedString type_name() const override;
+        Optional<double> visit_number(Reader&, double value) const override;
+        static const NonNegativeNumberDeserializer instance;
+    };
+
     struct BooleanDeserializer final : IDeserializer<bool>
     {
         virtual LocalizedString type_name() const override;

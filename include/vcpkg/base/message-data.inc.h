@@ -161,6 +161,7 @@ DECLARE_MESSAGE(AnOverlayPath, (), "", "an overlay path")
 DECLARE_MESSAGE(AnOverlayTripletsPath, (), "", "a triplet path")
 DECLARE_MESSAGE(AnOverride, (), "", "an override")
 DECLARE_MESSAGE(ANonNegativeInteger, (), "", "a nonnegative integer")
+DECLARE_MESSAGE(ANonNegativeNumber, (), "", "a nonnegative number")
 DECLARE_MESSAGE(AnSpdxLicenseExpression, (), "", "an SPDX license expression")
 DECLARE_MESSAGE(APackageName, (), "", "a package name")
 DECLARE_MESSAGE(APackagePattern, (), "", "a package pattern")
@@ -1378,6 +1379,7 @@ DECLARE_MESSAGE(FailedToParseCMakeConsoleOut,
                 "Failed to parse CMake console output to locate block start/end markers.")
 DECLARE_MESSAGE(FailedToParseBaseline, (msg::path), "", "Failed to parse baseline: {path}")
 DECLARE_MESSAGE(FailedToParseConfig, (), "", "failed to parse configuration")
+DECLARE_MESSAGE(FailedToParseJson, (msg::path), "", "Failed to parse JSON file: {path}")
 DECLARE_MESSAGE(FailedToParseNoTopLevelObj, (msg::path), "", "Failed to parse {path}, expected a top-level object.")
 DECLARE_MESSAGE(FailedToParseNoVersionsArray, (msg::path), "", "Failed to parse {path}, expected a 'versions' array.")
 DECLARE_MESSAGE(FailedToParseSerializedBinParagraph,
@@ -1386,6 +1388,9 @@ DECLARE_MESSAGE(FailedToParseSerializedBinParagraph,
                 "[sanity check] Failed to parse a serialized binary paragraph.\nPlease open an issue at "
                 "https://github.com/microsoft/vcpkg, "
                 "with the following output:\n{error_msg}\nSerialized Binary Paragraph:")
+DECLARE_MESSAGE(FailedToParseFileCacheSettings, (msg::path), "", "Failed to parse file cache settings file {path}:")
+DECLARE_MESSAGE(FailedToWriteFile, (msg::path, msg::error_msg), "", "Failed to write file {path}: {error_msg}")
+DECLARE_MESSAGE(FailedToReadFile, (msg::path, msg::error_msg), "", "Failed to read file {path}: {error_msg}")
 DECLARE_MESSAGE(FailedToStoreBackToMirror, (msg::path, msg::url), "", "Failed to store {path} to {url}.")
 DECLARE_MESSAGE(FailedToStoreBinaryCache, (msg::path), "", "Failed to store binary cache {path}")
 DECLARE_MESSAGE(FailedToTakeLock,
@@ -1409,6 +1414,23 @@ DECLARE_MESSAGE(FeatureBaselineFormatted, (), "", "Succeeded in formatting the f
 DECLARE_MESSAGE(FeatureBaselineNoFeaturesForFail, (), "", "When using '= fail' no list of features is allowed.")
 DECLARE_MESSAGE(FeatureBaselineNoFeaturesForPass, (), "", "When using '= pass' no list of features is allowed.")
 DECLARE_MESSAGE(FeatureTestProblems, (), "", "There are some feature test problems!")
+DECLARE_MESSAGE(FileCacheSettingsNoLimit,
+                (),
+                "'max-size-in-gb', 'max-age-in-days' and 'keep-available-in-percentage' are JSON field names and "
+                "should not be localized",
+                "a delete policy is set, but no limit is configured. Set at least one of 'max-size-in-gb', "
+                "'max-age-in-days' or 'keep-available-in-percentage' to a value greater than 0. No files will be "
+                "deleted.")
+DECLARE_MESSAGE(FileCacheSettingsUnknownDeletePolicy,
+                (msg::value),
+                "{value} is the delete policy found in the settings file, for example 'Newest'. 'None', "
+                "'OldestAccessDate' and 'OldestModificationDate' are values and should not be localized",
+                "unknown delete policy \"{value}\"; expected one of: None, OldestAccessDate, OldestModificationDate")
+DECLARE_MESSAGE(FileCacheSyncFileCreationFailed,
+                (msg::path, msg::error_msg),
+                "",
+                "Failed to create a sync file in {path}: {error_msg}. The size of this binary cache will not be "
+                "limited.")
 DECLARE_MESSAGE(FileIsNotExecutable, (), "", "this file does not appear to be executable")
 DECLARE_MESSAGE(FilesRelativeToTheBuildDirectoryHere, (), "", "the files are relative to the build directory here")
 DECLARE_MESSAGE(FilesRelativeToThePackageDirectoryHere,
@@ -2433,6 +2455,7 @@ DECLARE_MESSAGE(ParseQualifiedSpecifierNotEofSquareBracket,
                 (msg::version_spec),
                 "",
                 "expected the end of input parsing a package spec; did you mean {version_spec} instead?")
+DECLARE_MESSAGE(ParserWarnings, (msg::path), "", "The following warnings were generated while parsing {path}:")
 DECLARE_MESSAGE(ParseTripletNotEof,
                 (),
                 "",
