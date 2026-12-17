@@ -17,6 +17,7 @@
 #include <vcpkg/base/system.h>
 #include <vcpkg/base/system.process.h>
 #include <vcpkg/base/util.h>
+#include <vcpkg/base/uuid.h>
 #include <vcpkg/base/xmlserializer.h>
 
 #include <vcpkg/archives.h>
@@ -295,7 +296,7 @@ namespace
     {
         int64_t max_size_in_bytes = 0;
         double keep_available_percentage = 4;
-        std::chrono::nanoseconds max_age;
+        std::chrono::nanoseconds max_age{};
         enum class DeletePolicy
         {
             None,
@@ -303,13 +304,17 @@ namespace
             OldestModificationDate,
         };
         DeletePolicy delete_policy = DeletePolicy::None;
-        int64_t last_time(const Filesystem& fs, const Path& path, std::error_code& ec)
+
+        bool deletion_enabled() const noexcept { return delete_policy != DeletePolicy::None; }
+
+        // Must only be called if deletion_enabled()
+        int64_t last_time(const Filesystem& fs, const Path& path, std::error_code& ec) const
         {
             switch (delete_policy)
             {
                 case DeletePolicy::OldestAccessDate: return fs.last_access_time(path, ec);
-
                 case DeletePolicy::OldestModificationDate: return fs.last_write_time(path, ec);
+                case DeletePolicy::None:
                 default: Checks::unreachable(VCPKG_LINE_INFO);
             }
         }
@@ -328,7 +333,7 @@ namespace
 
     struct DeletePolicyDeserializer final : Json::IDeserializer<FolderSettings::DeletePolicy>
     {
-        LocalizedString type_name() const override { return LocalizedString::from_raw("er"); }
+        LocalizedString type_name() const override { return LocalizedString::from_raw("DeletePolicy"); }
         Optional<FolderSettings::DeletePolicy> visit_string(Json::Reader& r, StringView value) const override
         {
             if (value == "None")
@@ -343,7 +348,7 @@ namespace
             {
                 return FolderSettings::DeletePolicy::OldestModificationDate;
             }
-            r.add_generic_error(type_name(), LocalizedString::from_raw("Unexped DeletePolicy"));
+            r.add_generic_error(type_name(), msg::format(msgFileCacheSettingsUnknownDeletePolicy, msg::value = value));
             return nullopt;
         }
     };
@@ -356,13 +361,12 @@ namespace
         constexpr static StringLiteral MAX_AGE_DAYS = "max-age-in-days";
         constexpr static StringLiteral KEEP_AVAILABLE_PERCENTAGE = "keep-available-in-percentage";
         constexpr static StringLiteral DELETE_POLICY = "delete-policy";
-        constexpr static StringLiteral MODIFICATION_DATE_UPDATE_INTERVAL = "modification-date-update-interval";
 
         Optional<FolderSettings> visit_object(Json::Reader& reader, const Json::Object& obj) const override
         {
             FolderSettings folder_settings;
             double gb = 0;
-            reader.optional_object_field(obj, MAX_SIZE_GB, gb, Json::PositiveNumberDeserializer::instance);
+            reader.optional_object_field(obj, MAX_SIZE_GB, gb, Json::NonNegativeNumberDeserializer::instance);
             folder_settings.max_size_in_bytes = static_cast<int64_t>(gb * std::giga::num);
             DeletePolicyDeserializer instance;
             reader.required_object_field(
@@ -370,33 +374,26 @@ namespace
             reader.optional_object_field(obj,
                                          KEEP_AVAILABLE_PERCENTAGE,
                                          folder_settings.keep_available_percentage,
-                                         Json::PositiveNumberDeserializer::instance);
-            reader.optional_object_field(obj,
-                                         KEEP_AVAILABLE_PERCENTAGE,
-                                         folder_settings.keep_available_percentage,
-                                         Json::PositiveNumberDeserializer::instance);
+                                         Json::NonNegativeNumberDeserializer::instance);
             double days = 0;
-            reader.optional_object_field(obj, MAX_AGE_DAYS, days, Json::PositiveNumberDeserializer::instance);
+            reader.optional_object_field(obj, MAX_AGE_DAYS, days, Json::NonNegativeNumberDeserializer::instance);
             using namespace std::chrono;
             folder_settings.max_age = duration_cast<nanoseconds>(days * duration<double, hours::period>(24));
-            static constexpr std::array<StringView, 5> valid_fields = {
-                MAX_SIZE_GB, MAX_AGE_DAYS, KEEP_AVAILABLE_PERCENTAGE, DELETE_POLICY, MODIFICATION_DATE_UPDATE_INTERVAL};
+            static constexpr std::array<StringView, 4> valid_fields = {
+                MAX_SIZE_GB, MAX_AGE_DAYS, KEEP_AVAILABLE_PERCENTAGE, DELETE_POLICY};
             for (const auto& key_value : obj)
             {
-                if (key_value.first.front() != '$' && !Util::Vectors::contains(valid_fields, key_value.first))
+                if (!Strings::starts_with(key_value.first, "$") &&
+                    !Util::Vectors::contains(valid_fields, key_value.first))
                 {
                     reader.add_warning(LocalizedString::from_raw(key_value.first), "unknown field");
                 }
             }
-            if (folder_settings.delete_policy != FolderSettings::DeletePolicy::None)
+            if (folder_settings.deletion_enabled() && folder_settings.max_age.count() == 0 &&
+                folder_settings.keep_available_percentage == 0 && folder_settings.max_size_in_bytes == 0)
             {
-                if (folder_settings.max_age.count() == 0 && folder_settings.keep_available_percentage == 0 &&
-                    folder_settings.max_size_in_bytes == 0)
-                {
-                    reader.add_generic_error(LocalizedString::from_raw("DeletePolicy"),
-                                             LocalizedString::from_raw("")); // TODO
-                    folder_settings.delete_policy = FolderSettings::DeletePolicy::None;
-                }
+                reader.add_warning(LocalizedString::from_raw(DELETE_POLICY), msg::format(msgFileCacheSettingsNoLimit));
+                folder_settings.delete_policy = FolderSettings::DeletePolicy::None;
             }
 
             return folder_settings;
@@ -426,7 +423,7 @@ namespace
     };
 
     /**
-     * 0. Every instance has a unique "sync" file in "<root>/sync/<random_number>".
+     * 0. Every instance has a unique "sync" file in "<root>/sync/<random_uuid>".
      * 1. Append a line to sync file of the format "<name_of_new_object>;<file_size>\n"
      * 2. Read the new entries from other sync files
      * 3. Check if files must be deleted to respect the limits
@@ -460,126 +457,147 @@ namespace
             , folder_settings(get_folder_settings(fs, settings_path, msg_sink).value_or({}))
             , sync_root_dir(archives_root_dir / "sync")
         {
-            fs.create_directories(sync_root_dir, VCPKG_LINE_INFO);
-            own_sync_file = get_own_sync_file(sync_root_dir);
-            if (folder_settings.delete_policy != FolderSettings::DeletePolicy::None)
+            if (!folder_settings.deletion_enabled())
             {
-                // Read the file sizes from the sync files so that we don't have to ask the file system
-                std::unordered_map<std::string, uint64_t> file_sizes;
-                get_sync_updates(
-                    [&](auto id, auto size) {
-                        auto size_as_int = Strings::strto<uint64_t>(size).value_or_exit(VCPKG_LINE_INFO);
-                        file_sizes.emplace(id.to_string(), size_as_int);
-                    },
-                    true);
-                // Check which files are already in the cache:
-                for (auto& path : fs.get_regular_files_recursive(archives_root_dir, IgnoreErrors{}))
+                return;
+            }
+
+            std::error_code ec;
+            fs.create_directories(sync_root_dir, ec);
+            if (!ec)
+            {
+                own_sync_file = create_own_sync_file(ec);
+            }
+
+            if (ec)
+            {
+                msg_sink.println(Color::warning,
+                                 msg::format(msgFileCacheSyncFileCreationFailed,
+                                             msg::path = sync_root_dir,
+                                             msg::error_msg = ec.message()));
+                folder_settings.delete_policy = FolderSettings::DeletePolicy::None;
+                return;
+            }
+
+            // Read the file sizes from the sync files so that we don't have to ask the file system.
+            // The sync files contain the package abi, which is the stem of the archive file name.
+            std::unordered_map<std::string, uint64_t> file_sizes;
+            get_sync_updates([&](StringView id, uint64_t size) { file_sizes.emplace(id.to_string(), size); }, true);
+            // Check which files are already in the cache:
+            for (auto& path : fs.get_regular_files_recursive(archives_root_dir, IgnoreErrors{}))
+            {
+                if (path.filename() == ".DS_Store" || path == settings_path)
                 {
-                    if (path.filename() == ".DS_Store" || path == settings_path)
-                    {
-                        continue;
-                    }
-                    if (path.parent_path() == sync_root_dir)
-                    {
-                        continue;
-                    }
-                    auto time = folder_settings.last_time(fs, path, IgnoreErrors{});
-                    const auto size = ([&]() {
-                        if (auto iter = file_sizes.find(path.native()); iter != file_sizes.end())
-                        {
-                            return iter->second;
-                        }
-                        return fs.file_size(path, IgnoreErrors{});
-                    })();
-                    file_data.push(FileData{path, size, time});
-                    current_size += size;
+                    continue;
                 }
+                if (path.parent_path() == sync_root_dir)
+                {
+                    continue;
+                }
+                auto time = folder_settings.last_time(fs, path, IgnoreErrors{});
+                const auto size = ([&]() {
+                    if (auto iter = file_sizes.find(path.stem().to_string()); iter != file_sizes.end())
+                    {
+                        return iter->second;
+                    }
+                    return fs.file_size(path, IgnoreErrors{});
+                })();
+                file_data.push(FileData{path, size, time});
+                current_size += static_cast<int64_t>(size);
             }
         }
 
         void make_space_for(StringView package_abi, uint64_t file_size)
         {
+            if (!folder_settings.deletion_enabled())
+            {
+                return;
+            }
+
             // 1. Append intend to own sync file
             auto line = fmt::format("{};{}\n", package_abi, file_size);
             own_sync_file.write(line.data(), 1, line.size());
             own_sync_file.flush();
 
             // 2. Read changes from other instances
-            get_sync_updates([&](auto id, auto size) {
+            get_sync_updates([&](StringView id, uint64_t size) {
                 const auto archive_path = archives_root_dir / files_archive_subpath(id.to_string());
                 auto last_time = folder_settings.last_time(fs, archive_path, IgnoreErrors{});
-                auto size_as_int = Strings::strto<uint64_t>(size).value_or_exit(VCPKG_LINE_INFO);
-                file_data.push(FileData{archive_path, size_as_int, last_time});
-                current_size += size_as_int;
+                file_data.push(FileData{archive_path, size, last_time});
+                current_size += static_cast<int64_t>(size);
             });
 
-            // 3. Delete files if not enouph space is available
-            if (folder_settings.delete_policy != FolderSettings::DeletePolicy::None)
+            // 3. Determine the maximum size of the cache
+            // Sizes are signed because max_size_in_bytes becomes negative if more space must be freed than the cache
+            // currently occupies.
+            const int64_t oldest_date =
+                (folder_settings.max_age.count() ? fs.file_time_now() - to_file_time_duration(folder_settings.max_age)
+                                                 : 0);
+            int64_t max_size_in_bytes = (folder_settings.max_size_in_bytes ? folder_settings.max_size_in_bytes
+                                                                           : std::numeric_limits<int64_t>::max());
+
+            Debug::print(fmt::format("{:<25}{:>20}\n", "max_size_in_bytes", max_size_in_bytes));
+            Debug::print(fmt::format("{:<25}{:>20}\n", "file_size", file_size));
+            Debug::print(fmt::format("{:<25}{:>20}\n", "cache.current_size", current_size));
+
+            if (folder_settings.keep_available_percentage)
             {
-                // 4. Determine the maximum size of the cache
-                const auto oldest_date =
-                    (folder_settings.max_age.count() ? fs.file_time_now() - folder_settings.max_age.count() : 0);
-                int64_t max_size_in_bytes = (folder_settings.max_size_in_bytes ? folder_settings.max_size_in_bytes
-                                                                               : std::numeric_limits<int64_t>::max());
-
-                Debug::print(fmt::format("{:<25}{:>20}\n", "max_size_in_bytes", max_size_in_bytes));
-                Debug::print(fmt::format("{:<25}{:>20}\n", "file_size", file_size));
-                Debug::print(fmt::format("{:<25}{:>20}\n", "cache.current_size", current_size));
-
-                if (folder_settings.keep_available_percentage)
+                std::error_code ec;
+                auto space_info = fs.space(archives_root_dir, ec);
+                if (ec)
                 {
-                    std::error_code ec;
-                    auto space_info = fs.space(archives_root_dir, ec);
-                    if (ec)
-                    {
-                        Debug::println("Failed to get information about the used space:", ec.message());
-                    }
-                    else
-                    {
-                        const auto min_avai = static_cast<uint64_t>(space_info.capacity *
-                                                                    folder_settings.keep_available_percentage / 100);
-                        const auto must_free =
-                            (space_info.available > min_avai ? -static_cast<int64_t>(space_info.available - min_avai)
-                                                             : static_cast<int64_t>(min_avai - space_info.available));
-                        Debug::print(fmt::format("{:<25}{:>20}\n", "space_info.available", space_info.available));
-                        Debug::print(fmt::format("{:<25}{:>20}\n", "min_avai", min_avai));
-                        Debug::print(fmt::format("{:<25}{:>20}\n", "must_free", must_free));
-                        const auto max_size = current_size - must_free;
-                        max_size_in_bytes = std::min(max_size, max_size_in_bytes);
-                    }
+                    Debug::println("Failed to get information about the used space:", ec.message());
                 }
-                max_size_in_bytes -= file_size;
-                Debug::print(fmt::format("{:<25}{:>20}\n", "max_cache_size", max_size_in_bytes));
-                // 5. Delete files until the constraints are fullfilled
-                while (!file_data.empty() && (current_size > max_size_in_bytes || file_data.top().time < oldest_date))
+                else
                 {
-                    auto entry = file_data.top();
-                    // check if the file was not used in the meantime
-                    auto last_time = folder_settings.last_time(fs, entry.path, IgnoreErrors{});
-                    if (last_time > entry.time)
-                    {
-                        // add file back to the queue with new time
-                        entry.time = last_time;
-                        file_data.push(std::move(entry));
-                        file_data.pop();
-                        continue;
-                    }
-                    std::error_code ec;
-                    fs.remove(entry.path, ec);
-                    if (!ec)
-                    {
-                        current_size -= entry.file_size;
-                    }
-                    file_data.pop();
+                    const auto min_avai =
+                        static_cast<uint64_t>(space_info.capacity * folder_settings.keep_available_percentage / 100);
+                    const auto must_free =
+                        (space_info.available > min_avai ? -static_cast<int64_t>(space_info.available - min_avai)
+                                                         : static_cast<int64_t>(min_avai - space_info.available));
+                    Debug::print(fmt::format("{:<25}{:>20}\n", "space_info.available", space_info.available));
+                    Debug::print(fmt::format("{:<25}{:>20}\n", "min_avai", min_avai));
+                    Debug::print(fmt::format("{:<25}{:>20}\n", "must_free", must_free));
+                    const auto max_size = current_size - must_free;
+                    max_size_in_bytes = std::min(max_size, max_size_in_bytes);
+                }
+            }
+            max_size_in_bytes -= static_cast<int64_t>(file_size);
+            Debug::print(fmt::format("{:<25}{:>20}\n", "max_cache_size", max_size_in_bytes));
+
+            // 4. Delete files until the constraints are fulfilled
+            while (!file_data.empty() && (current_size > max_size_in_bytes || file_data.top().time < oldest_date))
+            {
+                auto entry = file_data.top();
+                file_data.pop();
+                // check if the file was not used in the meantime
+                auto last_time = folder_settings.last_time(fs, entry.path, IgnoreErrors{});
+                if (last_time > entry.time)
+                {
+                    // add file back to the queue with new time
+                    entry.time = last_time;
+                    file_data.push(std::move(entry));
+                    continue;
+                }
+                std::error_code ec;
+                fs.remove(entry.path, ec);
+                if (!ec)
+                {
+                    current_size -= static_cast<int64_t>(entry.file_size);
                 }
             }
         }
 
         void file_added_to_cache(const Path& file_path, uint64_t file_size)
         {
+            if (!folder_settings.deletion_enabled())
+            {
+                return;
+            }
+
             auto last_time = folder_settings.last_time(fs, file_path, IgnoreErrors{});
             file_data.push(FileData{file_path, file_size, last_time});
-            current_size += file_size;
+            current_size += static_cast<int64_t>(file_size);
         }
 
     private:
@@ -641,8 +659,10 @@ namespace
                     fs.write_contents(settings_path, Json::stringify(obj), ec);
                     if (ec)
                     {
-                        msg::println_error(
-                            msgFailedToWriteFile, msg::path = settings_path, msg::error_msg = ec.message());
+                        msg_sink.println(Color::error,
+                                         msg::format(msgFailedToWriteFile,
+                                                     msg::path = settings_path,
+                                                     msg::error_msg = ec.message()));
                     }
                     return ec;
                 };
@@ -650,77 +670,113 @@ namespace
                 {
                     // Check if the filesystem updates the "last access time" field.
                     using namespace std::chrono;
-                    auto old_access_time = fs.file_time_now() - duration_cast<nanoseconds>(30 * 24h).count();
-                    fs.last_access_time(settings_path, old_access_time, VCPKG_LINE_INFO);
-                    fs.read_contents(settings_path, VCPKG_LINE_INFO);
-                    if (fs.last_access_time(settings_path, VCPKG_LINE_INFO) > old_access_time)
+                    const auto old_access_time = fs.file_time_now() - to_file_time_duration(30 * 24h);
+                    std::error_code ec;
+                    fs.last_access_time(settings_path, old_access_time, ec);
+                    if (!ec)
                     {
-                        maybe_settings.get()->delete_policy = FolderSettings::DeletePolicy::OldestAccessDate;
-                        write_settings_file();
+                        (void)fs.read_contents(settings_path, ec);
+                    }
+                    if (!ec)
+                    {
+                        const auto new_access_time = fs.last_access_time(settings_path, ec);
+                        if (!ec && new_access_time > old_access_time)
+                        {
+                            maybe_settings.get()->delete_policy = FolderSettings::DeletePolicy::OldestAccessDate;
+                            write_settings_file();
+                        }
                     }
                 }
             }
             return maybe_settings;
         }
 
-        static WriteFilePointer get_own_sync_file(const Path& sync_root_dir)
+        WriteFilePointer create_own_sync_file(std::error_code& ec) const
         {
-            while (true)
+            // A collision of random UUIDs is practically impossible, but retry a few times to be safe.
+            for (int attempt = 0; attempt < 5; ++attempt)
             {
-                Path path = sync_root_dir / fmt::format("{}", rand());
-                std::error_code ec;
-                WriteFilePointer wp(path, Append::NO, Overwrite::NO, ec);
+                WriteFilePointer wp(sync_root_dir / generate_random_UUID(), Append::NO, Overwrite::NO, ec);
                 if (!ec)
                 {
                     return wp;
                 }
+                if (ec != std::errc::file_exists)
+                {
+                    break;
+                }
             }
+            return {};
         }
 
+        // Calls func(StringView package_abi, uint64_t file_size) for every entry that was added to the sync files of
+        // other instances since the last call.
         template<typename F>
         void get_sync_updates(F&& func, bool delete_old = false)
         {
             // read all the sync files from the other instances
-            for (const auto& file : fs.get_files_non_recursive(sync_root_dir, VCPKG_LINE_INFO))
+            for (const auto& file : fs.get_files_non_recursive(sync_root_dir, IgnoreErrors{}))
             {
                 if (file == own_sync_file.path() || file.filename() == ".DS_Store") continue;
+                // Other instances may remove sync files at any time, so all errors here are treated as
+                // "file is gone" and the file is skipped.
+                std::error_code ec;
                 if (delete_old)
                 {
                     using namespace std::chrono;
-                    if (fs.file_time_now() - fs.last_write_time(file, VCPKG_LINE_INFO) >
-                        duration_cast<nanoseconds>(24h).count())
+                    const auto last_write_time = fs.last_write_time(file, ec);
+                    if (ec)
+                    {
+                        continue;
+                    }
+                    if (fs.file_time_now() - last_write_time > to_file_time_duration(24h))
                     {
                         fs.remove(file, IgnoreErrors{});
                         continue;
                     }
                 }
-                auto new_size = fs.file_size(file, VCPKG_LINE_INFO);
-                auto& cur_size = other_sync_files[file.filename().to_string()];
-                if (new_size > cur_size)
+                const auto new_size = fs.file_size(file, ec);
+                if (ec)
                 {
-                    // Read the new file content since the last read
-                    auto file_handle = fs.open_for_read(file, VCPKG_LINE_INFO);
-                    file_handle.try_seek_to(cur_size).value_or_exit(VCPKG_LINE_INFO);
-                    std::error_code ec;
-                    auto file_content = file_handle.read_to_end(ec);
-                    ParserBase parser(file_content, file, {0, 0});
-                    while (!parser.at_eof())
+                    continue;
+                }
+                auto& cur_size = other_sync_files[file.filename().to_string()];
+                if (new_size <= cur_size)
+                {
+                    continue;
+                }
+
+                // Read the new file content since the last read
+                auto file_handle = fs.open_for_read(file, ec);
+                if (ec || !file_handle.try_seek_to(static_cast<long long>(cur_size)).has_value())
+                {
+                    continue;
+                }
+                auto file_content = file_handle.read_to_end(ec);
+                if (ec)
+                {
+                    continue;
+                }
+                ParserBase parser(file_content, file, {0, 0});
+                while (!parser.at_eof())
+                {
+                    auto start = parser.it().pointer_to_current();
+                    // lines have the format "<package_abi>;file_size\n"
+                    auto id = parser.match_until([](auto c) { return c == ';'; });
+                    if (parser.require_character(';'))
                     {
-                        auto start = parser.it().pointer_to_current();
-                        // lines have the format "<package_abi>;file_size\n"
-                        auto id = parser.match_until([](auto c) { return c == ';'; });
-                        if (parser.require_character(';'))
-                        {
-                            break;
-                        }
-                        auto size = parser.match_until([](auto c) { return c == '\n'; });
-                        if (parser.require_character('\n'))
-                        {
-                            break;
-                        }
-                        auto end = parser.it().pointer_to_current();
-                        cur_size += (end - start);
-                        func(id, size);
+                        break;
+                    }
+                    auto size = parser.match_until([](auto c) { return c == '\n'; });
+                    if (parser.require_character('\n'))
+                    {
+                        break;
+                    }
+                    auto end = parser.it().pointer_to_current();
+                    cur_size += (end - start);
+                    if (auto size_as_int = Strings::strto<uint64_t>(size))
+                    {
+                        func(id, *size_as_int.get());
                     }
                 }
             }
@@ -760,9 +816,13 @@ namespace
                 const auto archive_path = archive_parent_path / (request.package_abi + ".zip");
                 const auto archive_temp_path = Path(fmt::format("{}.{}", archive_path.native(), get_process_id()));
                 std::error_code ec;
+                // rename_or_delete returns false without an error if the archive already exists (e.g. another
+                // instance stored it first). In that case the file is already accounted for, either by the initial scan
+                // of the cache or by the sync file entry of the other instance, and must not be counted twice.
+                bool stored_new_file = false;
                 if (can_attempt_rename)
                 {
-                    fs.rename_or_delete(zip_path, archive_path, ec);
+                    stored_new_file = fs.rename_or_delete(zip_path, archive_path, ec);
                 }
 
                 if (!can_attempt_rename || (ec && ec == std::make_error_condition(std::errc::cross_device_link)))
@@ -775,7 +835,7 @@ namespace
                     fs.copy_file(zip_path, archive_temp_path, CopyOptions::overwrite_existing, ec);
                     if (!ec)
                     {
-                        fs.rename_or_delete(archive_temp_path, archive_path, ec);
+                        stored_new_file = fs.rename_or_delete(archive_temp_path, archive_path, ec);
                     }
                 }
 
@@ -789,7 +849,10 @@ namespace
                 else
                 {
                     count_stored++;
-                    cache_manager.file_added_to_cache(archive_path, file_size);
+                    if (stored_new_file)
+                    {
+                        cache_manager.file_added_to_cache(archive_path, file_size);
+                    }
                 }
             }
             return count_stored;

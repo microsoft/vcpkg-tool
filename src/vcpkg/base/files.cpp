@@ -2417,6 +2417,15 @@ namespace vcpkg
         return result;
     }
 
+    int64_t to_file_time_duration(std::chrono::nanoseconds duration) noexcept
+    {
+#if defined(_WIN32)
+        return std::chrono::duration_cast<stdfs::file_time_type::duration>(duration).count();
+#else  // ^^^ _WIN32 // !_WIN32 vvv
+        return duration.count();
+#endif // ^^^ !_WIN32
+    }
+
     int64_t Filesystem::last_access_time(const Path& target, vcpkg::LineInfo li) const noexcept
     {
         std::error_code ec;
@@ -4076,28 +4085,31 @@ namespace vcpkg
         }
 
 #if defined(_WIN32)
+        // std::filesystem offers no access time API, so last_access_time() has to use FILETIME directly.
         // FILETIME contains a 64-bit value representing the number of 100-nanosecond intervals since January 1, 1601
-        // (UTC). shift epoch by 400 years to fit into int64_t (can hold 292 years)
-        static constexpr uint64_t epoch_shift =
-            std::chrono::duration_cast<std::chrono::duration<uint64_t, std::nano>>(std::chrono::hours{24 * 365 * 400})
-                .count() /
-            100;
+        // (UTC). This is the same epoch and tick size as stdfs::file_time_type on Windows, which is used by
+        // file_time_now() and last_write_time(), so the values are converted via stdfs::file_time_type to keep them
+        // comparable.
+        static_assert(std::is_same_v<stdfs::file_time_type::period, std::ratio<1, 10'000'000>>,
+                      "FILETIME and stdfs::file_time_type must use the same tick size");
 
         static int64_t filetime_to_int64(FILETIME filetime)
         {
             ULARGE_INTEGER large_integer;
             large_integer.HighPart = filetime.dwHighDateTime;
             large_integer.LowPart = filetime.dwLowDateTime;
-            large_integer.QuadPart -= epoch_shift;
-            return large_integer.QuadPart * 100;
+            const stdfs::file_time_type file_time{stdfs::file_time_type::duration {
+                static_cast<stdfs::file_time_type::rep>(large_integer.QuadPart)
+            }};
+            return file_time.time_since_epoch().count();
         }
 
         static FILETIME int64_to_filetime(int64_t value)
         {
+            const stdfs::file_time_type file_time{stdfs::file_time_type::duration { value }};
             ULARGE_INTEGER large_integer;
+            large_integer.QuadPart = static_cast<uint64_t>(file_time.time_since_epoch().count());
             FILETIME filetime;
-            large_integer.QuadPart = static_cast<uint64_t>(value / 100);
-            large_integer.QuadPart += epoch_shift;
             filetime.dwHighDateTime = large_integer.HighPart;
             filetime.dwLowDateTime = large_integer.LowPart;
             return filetime;

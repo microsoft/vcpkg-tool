@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <chrono>
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -153,6 +154,10 @@ namespace vcpkg
         std::uintmax_t free;
         std::uintmax_t available;
     };
+
+    // Converts a duration into the units of the timestamps returned by Filesystem::file_time_now(),
+    // last_write_time() and last_access_time(); these are platform dependent (100ns on Windows, 1ns elsewhere).
+    int64_t to_file_time_duration(std::chrono::nanoseconds duration) noexcept;
 
     struct ReadOnlyFilesystem : ILineReader
     {

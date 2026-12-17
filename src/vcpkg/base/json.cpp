@@ -1159,18 +1159,18 @@ namespace vcpkg::Json
 
     const NaturalNumberDeserializer NaturalNumberDeserializer::instance;
 
-    LocalizedString PositiveNumberDeserializer::type_name() const { return msg::format(msgANonNegativeInteger); }
+    LocalizedString NonNegativeNumberDeserializer::type_name() const { return msg::format(msgANonNegativeNumber); }
 
-    Optional<double> PositiveNumberDeserializer::visit_number(Reader&, double value) const
+    Optional<double> NonNegativeNumberDeserializer::visit_number(Reader&, double value) const
     {
-        if (value <= 0)
+        if (value < 0)
         {
             return nullopt;
         }
         return value;
     }
 
-    const PositiveNumberDeserializer PositiveNumberDeserializer::instance;
+    const NonNegativeNumberDeserializer NonNegativeNumberDeserializer::instance;
 
     LocalizedString BooleanDeserializer::type_name() const { return msg::format(msgABoolean); }
 
