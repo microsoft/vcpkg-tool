@@ -19,12 +19,14 @@ if ($IsWindows) {
 
     Require-FileExists $basicDir/mylib.dll
 
-    # Tests z-applocal tlog encoding
+    # Tests z-applocal tlog encoding and that both logs record the deployed copy rather than the installed
+    # original; MSBuild's clean deletes everything in the write tlog
     Remove-Item -LiteralPath "$basicDir/mylib.dll"
     Run-Vcpkg z-applocal `
             --target-binary=$basicDir/main.exe `
             --installed-bin-dir=$basicDir/installed/bin `
-            --tlog-file=$basicDir/main.write.1u.tlog
+            --tlog-file=$basicDir/main.write.1u.tlog `
+            --copied-files-log=$basicDir/copied-files.log
     Throw-IfFailed
     $tlogBytes = [System.IO.File]::ReadAllBytes("$basicDir/main.write.1u.tlog")
     if ($tlogBytes.Length -lt 2 -Or $tlogBytes[0] -ne 0xFF -Or $tlogBytes[1] -ne 0xFE)
@@ -32,10 +34,17 @@ if ($IsWindows) {
         throw "z-applocal tlog didn't start with a UTF-16LE byte order mark"
     }
 
+    $deployedMylibOnly = '\A[^\n]*\\applocal\\basic\\mylib\.dll\n\z'
     $tlogContents = [System.Text.Encoding]::Unicode.GetString($tlogBytes, 2, $tlogBytes.Length - 2)
-    if ($tlogContents -notmatch 'installed\\bin\\mylib\.dll')
+    if ($tlogContents -notmatch $deployedMylibOnly)
     {
-        throw "z-applocal tlog didn't contain the installed mylib.dll path"
+        throw "z-applocal tlog didn't contain only the deployed mylib.dll path: $tlogContents"
+    }
+
+    $copiedFilesContents = [System.IO.File]::ReadAllText("$basicDir/copied-files.log")
+    if ($copiedFilesContents -notmatch $deployedMylibOnly)
+    {
+        throw "z-applocal copied files log didn't contain only the deployed mylib.dll path: $copiedFilesContents"
     }
 
     # Tests z-applocal command with no arguments
