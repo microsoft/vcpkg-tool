@@ -15,6 +15,7 @@
 #include <vcpkg/base/system.h>
 #include <vcpkg/base/system.process.h>
 #include <vcpkg/base/util.h>
+#include <vcpkg/base/uuid.h>
 #include <vcpkg/base/xmlserializer.h>
 
 #include <vcpkg/archives.h>
@@ -367,7 +368,10 @@ namespace
     // - IReadBinaryProvider::precheck()
     struct ZipReadBinaryProvider : IReadBinaryProvider
     {
-        ZipReadBinaryProvider(const ZipTool& zip) : m_zip(zip) { }
+        ZipReadBinaryProvider(const ZipTool& zip, Optional<Path> local_cache_folder = {})
+            : m_zip(zip), m_local_cache_folder(local_cache_folder)
+        {
+        }
 
         struct UnzipJob
         {
@@ -424,12 +428,25 @@ namespace
                             DiagKind::Note, job.zip_resource->path, msg::format(msgWhileExtractingThisArchive)});
                     }
                 }
-
-                if (job.zip_resource->to_remove == RemoveWhen::always)
-                {
-                    fs.remove(job.zip_resource->path, IgnoreErrors{});
-                }
             });
+
+            for (auto&& job : jobs)
+            {
+                const auto zip_resource = job.zip_resource;
+                const auto& abi = actions[job.action_idx]->package_abi_or_exit(VCPKG_LINE_INFO);
+
+                if (job.success && try_write_back_zip_file(context, *zip_resource, abi, fs) == WriteBackResult::moved)
+                {
+                    // The archive was moved into the local cache, so there is nothing left to remove.
+                    continue;
+                }
+
+                if (zip_resource->to_remove == RemoveWhen::always)
+                {
+                    fs.remove(zip_resource->path, IgnoreErrors{});
+                    Debug::print("Removed ", zip_resource->path, '\n');
+                }
+            }
 
             for (auto&& job : jobs)
             {
@@ -442,6 +459,72 @@ namespace
                                        msg::format(msgExtractedInto, msg::path = *job.package_dir)});
                 }
             }
+        }
+
+        enum class WriteBackResult
+        {
+            not_written,
+            copied,
+            moved, // zip_resource.path no longer exists
+        };
+
+        [[nodiscard]] WriteBackResult try_write_back_zip_file(DiagnosticContext& context,
+                                                              const ZipResource& zip_resource,
+                                                              const std::string& abi,
+                                                              const Filesystem& fs) const
+        {
+            if (!m_local_cache_folder)
+            {
+                return WriteBackResult::not_written;
+            }
+
+            const Path& zip_file = zip_resource.path;
+            const Path& local_cache_folder = *m_local_cache_folder.get();
+            Path new_path = local_cache_folder / files_archive_subpath(abi);
+            // Do not skip an existing entry: the files provider leaves an archive that fails to extract in place.
+            // This archive has just extracted successfully, so it can replace that entry.
+
+            // The package is already restored at this point, so a failure to write back to the local cache must not
+            // fail the restore; report any problems as warnings.
+            WarningDiagnosticContext wdc{context};
+            if (!fs.create_directories(wdc, new_path.parent_path()).has_value())
+            {
+                return WriteBackResult::not_written;
+            }
+
+            // A temporary download can be moved into place. A rename within one filesystem is atomic, so other vcpkg
+            // instances that share this cache never observe a partially written archive. Use a plain rename rather
+            // than rename_or_delete: its retries could stall the restore for seconds, and the copy below handles any
+            // failure.
+            if (zip_resource.to_remove == RemoveWhen::always)
+            {
+                std::error_code ec;
+                fs.rename(zip_file, new_path, ec);
+                if (!ec)
+                {
+                    Debug::print("Moved ", zip_file, " to ", new_path, '\n');
+                    return WriteBackResult::moved;
+                }
+
+                // For example, buildtrees and the local cache are on different filesystems; fall back to a copy.
+                Debug::print("Failed to move ", zip_file, " to ", new_path, ": ", ec.message(), '\n');
+            }
+
+            // Copy to a temporary sibling first and then rename into place, for the same reason as above. The sibling
+            // has a random name because writers on other machines that share this cache can have the same process ID.
+            const auto temp_path = Path(fmt::format("{}.{}", new_path.native(), generate_random_UUID()));
+            if (!fs.copy_file(wdc, zip_file, temp_path, CopyOptions::none).has_value() ||
+                !fs.rename_or_delete(wdc, temp_path, new_path).value_or(false))
+            {
+                // false: the entry exists and cannot be replaced (for example, another process has it open), and
+                // rename_or_delete has already deleted the copy.
+                fs.remove(temp_path, IgnoreErrors{});
+                Debug::print("Did not write ", new_path, '\n');
+                return WriteBackResult::not_written;
+            }
+
+            Debug::print("Copied ", zip_file, " to ", new_path, '\n');
+            return WriteBackResult::copied;
         }
 
         // For every action denoted by actions, at corresponding indicies in out_zips, stores a ZipResource indicating
@@ -457,6 +540,7 @@ namespace
 
     protected:
         ZipTool m_zip;
+        Optional<Path> m_local_cache_folder;
     };
 
     struct FilesReadBinaryProvider : ZipReadBinaryProvider
@@ -1056,8 +1140,12 @@ namespace
         ObjectStorageProvider(const ZipTool& zip,
                               const Path& buildtrees,
                               std::string&& prefix,
-                              const std::shared_ptr<const IObjectStorageTool>& tool)
-            : ZipReadBinaryProvider(zip), m_buildtrees(buildtrees), m_prefix(std::move(prefix)), m_tool(tool)
+                              const std::shared_ptr<const IObjectStorageTool>& tool,
+                              Optional<Path> local_cache_folder)
+            : ZipReadBinaryProvider(zip, std::move(local_cache_folder))
+            , m_buildtrees(buildtrees)
+            , m_prefix(std::move(prefix))
+            , m_tool(tool)
         {
         }
 
@@ -2817,22 +2905,31 @@ namespace vcpkg
                         std::make_unique<HttpGetBinaryProvider>(zip_tool, buildtrees, std::move(url), s.secrets));
                 }
 
+                // A restore from object storage writes the archive back to the first files write folder only. That is
+                // enough to avoid another download, and it keeps restores fast. Without 'clear', the first write folder
+                // is the default local cache. After a build, vcpkg writes to every write folder.
+                Optional<Path> local_cache_folder;
+                if (!s.archives_to_write.empty())
+                {
+                    local_cache_folder = s.archives_to_write.front();
+                }
+
                 for (auto&& prefix : s.gcs_read_prefixes)
                 {
-                    m_config.read.push_back(
-                        std::make_unique<ObjectStorageProvider>(zip_tool, buildtrees, std::move(prefix), gcs_tool));
+                    m_config.read.push_back(std::make_unique<ObjectStorageProvider>(
+                        zip_tool, buildtrees, std::move(prefix), gcs_tool, local_cache_folder));
                 }
 
                 for (auto&& prefix : s.aws_read_prefixes)
                 {
-                    m_config.read.push_back(
-                        std::make_unique<ObjectStorageProvider>(zip_tool, buildtrees, std::move(prefix), aws_tool));
+                    m_config.read.push_back(std::make_unique<ObjectStorageProvider>(
+                        zip_tool, buildtrees, std::move(prefix), aws_tool, local_cache_folder));
                 }
 
                 for (auto&& prefix : s.cos_read_prefixes)
                 {
-                    m_config.read.push_back(
-                        std::make_unique<ObjectStorageProvider>(zip_tool, buildtrees, std::move(prefix), cos_tool));
+                    m_config.read.push_back(std::make_unique<ObjectStorageProvider>(
+                        zip_tool, buildtrees, std::move(prefix), cos_tool, local_cache_folder));
                 }
 
                 if (!s.upkg_templates_to_get.empty())
