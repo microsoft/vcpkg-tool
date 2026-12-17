@@ -478,12 +478,34 @@ namespace vcpkg
     enum class DownloadPrognosis
     {
         Success,
-        // Transient error means either: a timeout, an FTP 4xx response code or an HTTP 408, 429, 500, 502, 503 or
-        // 504 response code. https://everything.curl.dev/usingcurl/downloads/retry.html#retry
+        // Transient error means either: a timeout, an FTP 4xx response code or an HTTP 408, 429, 500, 502, 503, 504
+        // or 618 response code. https://everything.curl.dev/usingcurl/downloads/retry.html#retry
         TransientNetworkError,
         OtherError,
         NetworkErrorProxyMightHelp,
     };
+
+    bool is_transient_download_response(StringView raw_url, long response_code)
+    {
+        if (raw_url.starts_with("ftp://") && response_code >= 400 && response_code < 500)
+        {
+            return true;
+        }
+
+        switch (response_code)
+        {
+            case 408:
+            case 429:
+            case 500:
+            case 502:
+            case 503:
+            case 504:
+            // GitHub's release-assets.githubusercontent.com answers an expired signed download link with
+            // "618 jwt:expired"; requesting the original URL again gets a fresh link.
+            case 618: return true;
+            default: return false;
+        }
+    }
 
     static bool check_combine_download_prognosis(DownloadPrognosis& target, DownloadPrognosis individual_call)
     {
@@ -581,9 +603,7 @@ namespace vcpkg
 
         context.report_error(msg::format(msgCurlFailedResponse, msg::exit_code = static_cast<int>(response_code)));
 
-        if ((raw_url.starts_with("ftp://") && response_code >= 400 && response_code < 500) ||
-            (response_code == 429 || response_code == 408 || response_code == 500 || response_code == 502 ||
-             response_code == 503 || response_code == 504))
+        if (is_transient_download_response(raw_url, response_code))
         {
             return DownloadPrognosis::TransientNetworkError;
         }
@@ -618,8 +638,8 @@ namespace vcpkg
         }
 
         // Retry on transient errors:
-        // Transient error means either: a timeout, an FTP 4xx response code or an HTTP 408, 429, 500, 502, 503 or
-        // 504 response code. https://everything.curl.dev/usingcurl/downloads/retry.html#retry
+        // Transient error means either: a timeout, an FTP 4xx response code or an HTTP 408, 429, 500, 502, 503, 504
+        // or 618 response code. https://everything.curl.dev/usingcurl/downloads/retry.html#retry
         using namespace std::chrono_literals;
         static constexpr std::array<std::chrono::seconds, 2> attempt_delays = {1s, 2s};
         DownloadPrognosis prognosis = DownloadPrognosis::NetworkErrorProxyMightHelp;

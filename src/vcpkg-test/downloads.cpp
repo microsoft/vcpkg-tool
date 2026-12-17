@@ -53,6 +53,25 @@ TEST_CASE ("url_encode_spaces", "[downloads]")
             "https://example.com/a%20%20space/b?query=value&query2=value2");
 }
 
+TEST_CASE ("is_transient_download_response", "[downloads]")
+{
+    for (long code : {408, 429, 500, 502, 503, 504, 618})
+    {
+        INFO(code);
+        CHECK(is_transient_download_response("https://example.com/file", code));
+    }
+
+    for (long code : {0, 200, 301, 400, 401, 403, 404, 501, 600, 617, 619})
+    {
+        INFO(code);
+        CHECK_FALSE(is_transient_download_response("https://example.com/file", code));
+    }
+
+    CHECK(is_transient_download_response("ftp://example.com/file", 404));
+    CHECK(is_transient_download_response("ftp://example.com/file", 450));
+    CHECK_FALSE(is_transient_download_response("ftp://example.com/file", 530));
+}
+
 /*
  * To run this test:
  * - Set environment variables VCPKG_TEST_AZBLOB_URL and VCPKG_TEST_AZBLOB_SAS.
