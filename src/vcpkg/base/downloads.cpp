@@ -25,6 +25,46 @@ using namespace vcpkg;
 
 namespace
 {
+    // Options every curl transfer needs, whichever direction it goes: proxy header handling and the TLS settings
+    // users configure through the environment (CURL_CA_BUNDLE, VCPKG_SSL_REVOKE_BEST_EFFORT).
+    void set_common_curl_connection_options(CURL* curl)
+    {
+        // don't send headers to proxy CONNECT ; this intentionally fails on older versions of libcurl
+        vcpkg_curl_easy_setopt(
+            curl, static_cast<CURLoption>(229) /* CURLOPT_HEADEROPT */, (1L << 0) /* CURLHEADER_SEPARATE */);
+
+        static const auto maybe_ca_bundle = get_environment_variable_nonempty(EnvironmentVariableCurlCaBundle);
+        if (const auto ca_bundle = maybe_ca_bundle.get())
+        {
+            vcpkg_curl_easy_setopt(curl, CURLOPT_CAINFO, ca_bundle->c_str());
+        }
+
+        // Track SSL options as a bitmask to avoid clobbering flags if more are added in the future
+        long ssl_options = 0L;
+
+#if defined(CURLSSLOPT_REVOKE_BEST_EFFORT)
+        // Fix for schannel missing certificate revocation list errors with proxy server.
+        const auto maybe_revoke_best_effort =
+            get_environment_variable_nonempty(EnvironmentVariableVcpkgSSLRevokeBestEffort);
+        if (const auto revoke_best_effort = maybe_revoke_best_effort.get())
+        {
+            // Only applied if VCPKG_SSL_REVOKE_BEST_EFFORT is explicitly set to "1"
+            if (*revoke_best_effort == "1")
+            {
+                ssl_options |= CURLSSLOPT_REVOKE_BEST_EFFORT;
+            }
+        }
+#endif
+
+#if LIBCURL_VERSION_NUM >= 0x071900 // 7.25.0
+        // Apply accumulated SSL options if any were set
+        if (ssl_options != 0L)
+        {
+            vcpkg_curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, ssl_options);
+        }
+#endif
+    }
+
     void set_common_curl_easy_options(CurlEasyHandle& easy_handle, StringView url, const CurlHeaders& request_headers)
     {
         auto* curl = easy_handle.get();
@@ -35,10 +75,8 @@ namespace
                                2L); // Follow redirects, change request method based on HTTP response code.
                                     // https://curl.se/libcurl/c/CURLOPT_FOLLOWLOCATION.html#CURLFOLLOWOBEYCODE
         vcpkg_curl_easy_setopt(curl, CURLOPT_HTTPHEADER, request_headers.get());
-
-        // don't send headers to proxy CONNECT ; this intentionally fails on older versions of libcurl
-        vcpkg_curl_easy_setopt(
-            curl, static_cast<CURLoption>(229) /* CURLOPT_HEADEROPT */, (1L << 0) /* CURLHEADER_SEPARATE */);
+        vcpkg_curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+        set_common_curl_connection_options(curl);
     }
 }
 
@@ -285,18 +323,18 @@ namespace vcpkg
     }
 
     bool submit_github_dependency_graph_snapshot(DiagnosticContext& context,
-                                                 const Optional<std::string>& maybe_github_server_url,
+                                                 const Optional<std::string>& maybe_github_api_url,
                                                  const std::string& github_token,
                                                  const std::string& github_repository,
                                                  const Json::Object& snapshot)
     {
         std::string uri;
-        if (auto github_server_url = maybe_github_server_url.get())
+        if (auto github_api_url = maybe_github_api_url.get())
         {
-            uri = *github_server_url;
-            uri.append("/api/v3");
+            uri = *github_api_url;
         }
-        else
+
+        if (uri.empty())
         {
             uri = "https://api.github.com";
         }
@@ -343,6 +381,8 @@ namespace vcpkg
         return file->read(buffer, size, nitems);
     }
 
+    static size_t discard_response_callback(char*, size_t size, size_t nmemb, void*) { return size * nmemb; }
+
     bool store_to_asset_cache(DiagnosticContext& context,
                               StringView raw_url,
                               const SanitizedUrl& sanitized_url,
@@ -375,6 +415,8 @@ namespace vcpkg
         vcpkg_curl_easy_setopt(curl, CURLOPT_READDATA, static_cast<void*>(&fileptr));
         vcpkg_curl_easy_setopt(curl, CURLOPT_READFUNCTION, &read_file_callback);
         vcpkg_curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, static_cast<curl_off_t>(file_size));
+        vcpkg_curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &discard_response_callback);
+        set_common_curl_connection_options(curl);
 
         auto result = vcpkg_curl_easy_perform(curl);
         if (result != CURLE_OK)
@@ -613,7 +655,11 @@ namespace vcpkg
             return DownloadPrognosis::OtherError;
         }
 
-        fs.rename(download_path_part_path, download_path, VCPKG_LINE_INFO);
+        if (!fs.rename_or_delete(context, download_path_part_path, download_path).has_value())
+        {
+            return DownloadPrognosis::OtherError;
+        }
+
         return DownloadPrognosis::Success;
     }
 
@@ -800,7 +846,11 @@ namespace vcpkg
                             *out_sha512 = std::move(hash_result.hash);
                         }
 
-                        fs.rename(download_path_part_path, download_path, VCPKG_LINE_INFO);
+                        if (!fs.rename_or_delete(context, download_path_part_path, download_path).has_value())
+                        {
+                            return DownloadPrognosis::OtherError;
+                        }
+
                         return DownloadPrognosis::Success;
                     }
 
@@ -834,7 +884,11 @@ namespace vcpkg
 
         if (fs.exists(download_path_part_path, VCPKG_LINE_INFO))
         {
-            fs.rename(download_path_part_path, download_path, VCPKG_LINE_INFO);
+            if (!fs.rename_or_delete(context, download_path_part_path, download_path).has_value())
+            {
+                return DownloadPrognosis::OtherError;
+            }
+
             return DownloadPrognosis::Success;
         }
 
@@ -1213,16 +1267,24 @@ namespace vcpkg
         {
             if (url_template->empty())
             {
-                return true;
+                context.report_error(msgStoreAssetShaWithoutAssetCache, msg::sha = sha512, msg::path = file_to_put);
+                return false;
             }
 
             auto raw_upload_url = Strings::replace_all(*url_template, "<SHA>", sha512);
             SanitizedUrl sanitized_upload_url{raw_upload_url, asset_cache_settings.m_secrets};
-            return store_to_asset_cache(
-                context, raw_upload_url, sanitized_upload_url, asset_cache_settings.m_write_headers, file_to_put);
+            if (store_to_asset_cache(
+                    context, raw_upload_url, sanitized_upload_url, asset_cache_settings.m_write_headers, file_to_put))
+            {
+                context.statusln(
+                    msg::format(msgStoreAssetSuccess, msg::url = sanitized_upload_url, msg::path = file_to_put));
+                return true;
+            }
+            return false;
         }
 
-        return true;
+        context.report_error(msgStoreAssetShaWithoutAssetCache, msg::sha = sha512, msg::path = file_to_put);
+        return false;
     }
 
     std::string url_encode_spaces(StringView url) { return Strings::replace_all(url, StringLiteral{" "}, "%20"); }

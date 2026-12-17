@@ -288,10 +288,6 @@ DECLARE_MESSAGE(AToolDataArray, (), "", "an array of tool metadata")
 DECLARE_MESSAGE(AToolDataFile, (), "", "a tool data file")
 DECLARE_MESSAGE(AToolDataOS, (), "", "a tool data operating system")
 DECLARE_MESSAGE(AToolDataVersion, (), "", "a tool data version")
-DECLARE_MESSAGE(ToolDataFileSchemaVersionNotSupported,
-                (msg::version),
-                "",
-                "document schema version {version} is not supported by this version of vcpkg")
 DECLARE_MESSAGE(AttemptingToSetBuiltInBaseline,
                 (),
                 "",
@@ -301,11 +297,6 @@ DECLARE_MESSAGE(AutomaticLinkingForMSBuildProjects,
                 (),
                 "",
                 "All MSBuild C++ projects can now #include any installed libraries. Linking will be handled "
-                "automatically. Installing new libraries will make them instantly available.")
-DECLARE_MESSAGE(AutomaticLinkingForVS2017AndLater,
-                (),
-                "",
-                "Visual Studio 2017 and later can now #include any installed libraries. Linking will be handled "
                 "automatically. Installing new libraries will make them instantly available.")
 DECLARE_MESSAGE(AutoSettingEnvVar,
                 (msg::env_var, msg::url),
@@ -350,6 +341,15 @@ DECLARE_MESSAGE(BaselineOnlyPlatformExpressionOrTriplet,
                 (),
                 "",
                 "You can not specify a platform expression and a triplet")
+DECLARE_MESSAGE(BinaryCacheCompressionLevelHelp,
+                (),
+                "",
+                "Binary cache ZIP compression level (0-9). Overrides VCPKG_BINARY_CACHE_COMPRESSION_LEVEL; "
+                "unset uses the archive tool default.")
+DECLARE_MESSAGE(BinaryCacheSubmissionFailed,
+                (),
+                "This is a standardized prefix prepended to binary cache upload failure diagnostics.",
+                "binary cache submission failed")
 DECLARE_MESSAGE(BinarySourcesArg,
                 (),
                 "'vcpkg help binarycaching' is a command line and should not be localized",
@@ -590,10 +590,15 @@ DECLARE_MESSAGE(CmdAddVersionExample1,
                 "This is a command line, only the <>s part should be localized",
                 "vcpkg x-add-version <port name>")
 DECLARE_MESSAGE(CmdAddVersionOptAll, (), "", "Processes versions for all ports")
-DECLARE_MESSAGE(CmdAddVersionOptOverwriteVersion, (), "", "Overwrites git-tree of an existing version")
+DECLARE_MESSAGE(CmdAddVersionOptOverwriteVersion, (), "", "Overwrites an existing version entry")
 DECLARE_MESSAGE(CmdAddVersionOptSkipFormatChk, (), "", "Skips the formatting check of vcpkg.json files")
 DECLARE_MESSAGE(CmdAddVersionOptSkipVersionFormatChk, (), "", "Skips the version format check")
-DECLARE_MESSAGE(CmdAddVersionOptVerbose, (), "", "Prints success messages rather than only errors")
+DECLARE_MESSAGE(
+    CmdAddVersionOptVerbose,
+    (),
+    "'--all', '--verbose', and '--no-verbose' are switches and should not be localized.",
+    "Prints success messages rather than only errors. Defaults to off with --all and on otherwise; override "
+    "with --verbose or --no-verbose")
 DECLARE_MESSAGE(CmdBootstrapStandaloneSynopsis, (), "", "Bootstraps a vcpkg root from only a vcpkg binary")
 DECLARE_MESSAGE(CmdBuildExternalExample1,
                 (),
@@ -653,12 +658,12 @@ DECLARE_MESSAGE(CmdDependInfoFormatConflict,
 DECLARE_MESSAGE(CmdDependInfoFormatHelp,
                 (),
                 "The alternatives in ``s must not be localized.",
-                "Chooses output format, one of `list`, `tree`, `mermaid`, `dot`, or `dgml`")
-DECLARE_MESSAGE(
-    CmdDependInfoFormatInvalid,
-    (msg::value),
-    "The alternatives in ``s must not be localized. {value} is what the user specified.",
-    "--format={value} is not a recognized format. --format must be one of `list`, `tree`, `mermaid`, `dot`, or `dgml`.")
+                "Chooses output format, one of `list`, `tree`, `mermaid`, `dot`, `dgml`, or `json`")
+DECLARE_MESSAGE(CmdDependInfoFormatInvalid,
+                (msg::value),
+                "The alternatives in ``s must not be localized. {value} is what the user specified.",
+                "--format={value} is not a recognized format. --format must be one of `list`, `tree`, `mermaid`, "
+                "`dot`, `dgml`, or `json`.")
 DECLARE_MESSAGE(CmdDependInfoShowDepthFormatMismatch,
                 (),
                 "",
@@ -827,6 +832,12 @@ DECLARE_MESSAGE(CmdPortsdiffExample2,
                 "This is a command line, only the parts in <>s should be localized",
                 "vcpkg portsdiff <from> <to>")
 DECLARE_MESSAGE(CmdPortsdiffSynopsis, (), "", "Diffs changes in port versions between commits")
+DECLARE_MESSAGE(CmdPrintUsageSynopsis, (), "", "Prints usage information for a single installed port")
+DECLARE_MESSAGE(CmdPrintUsageSwitchAffirm,
+                (),
+                "",
+                "Affirms that generated usage is correct and removes 'may not be correct' warnings from the output")
+DECLARE_MESSAGE(CmdPrintUsageSwitchGenerated, (), "", "Print heuristic usage even if a usage file is installed")
 DECLARE_MESSAGE(CmdRegenerateOptDryRun, (), "", "Does not actually perform the action, shows only what would be done")
 DECLARE_MESSAGE(CmdRegenerateOptForce, (), "", "Proceeds with the (potentially dangerous) action without confirmation")
 DECLARE_MESSAGE(CmdRegenerateOptNormalize, (), "", "Applies any deprecation fixes")
@@ -865,6 +876,12 @@ DECLARE_MESSAGE(CmdSetInstalledSynopsis,
                 "Installs, upgrades, or removes packages such that that installed matches exactly those supplied")
 DECLARE_MESSAGE(CmdTestFeaturesAll, (), "", "Runs tests for all ports")
 DECLARE_MESSAGE(
+    CmdTestFeaturesEnforceCascades,
+    (),
+    "'--all', '--enforce-cascades', and '--no-enforce-cascades' are switches and should not be localized.",
+    "Reports cascades without an explicit baseline expectation as errors. Defaults to on with --all and off "
+    "otherwise; override with --enforce-cascades or --no-enforce-cascades")
+DECLARE_MESSAGE(
     CmdTestCIFeatureBaseline,
     (),
     "",
@@ -879,6 +896,7 @@ DECLARE_MESSAGE(CmdUpdateBaselineOptInitial,
                 (),
                 "",
                 "Adds a `builtin-baseline` to a vcpkg.json that doesn't already have it")
+DECLARE_MESSAGE(CmdUpdateBaselineOptQuiet, (), "", "Does not print the port version diff after updating baselines")
 DECLARE_MESSAGE(CmdUpdateBaselineSynopsis,
                 (),
                 "",
@@ -915,6 +933,10 @@ DECLARE_MESSAGE(
     (),
     "",
     "Copies a binary's dependencies from the installed tree to where that binary's location for app-local deployment")
+DECLARE_MESSAGE(CmdZApplocalOptVerbose,
+                (),
+                "",
+                "Prints which dependencies are being processed and which are already up to date")
 DECLARE_MESSAGE(CmdZExtractExample1,
                 (),
                 "This is a command line, only the parts in <>s should be localized",
@@ -1061,6 +1083,7 @@ DECLARE_MESSAGE(DependencyWillFail,
                 "'cascade' is a keyword and should not be translated",
                 "Dependency {feature_spec} will not build => cascade")
 DECLARE_MESSAGE(DetectCompilerHash, (msg::triplet), "", "Detecting compiler hash for triplet {triplet}...")
+DECLARE_MESSAGE(DirectDependencies, (), "", "Direct dependencies")
 DECLARE_MESSAGE(DirectoriesRelativeToThePackageDirectoryHere,
                 (),
                 "",
@@ -1749,6 +1772,10 @@ DECLARE_MESSAGE(HelpTxtOptManifestNoDefault,
                 "Does not install the default features from the top-level manifest (manifest mode)")
 DECLARE_MESSAGE(HelpTxtOptNoDownloads, (), "", "Does not download new sources")
 DECLARE_MESSAGE(HelpTxtOptNoUsage, (), "", "Does not print CMake usage information after install")
+DECLARE_MESSAGE(HelpTxtOptSkipInstallIfCached,
+                (),
+                "",
+                "Skips the installation of packages if every package is already cached")
 DECLARE_MESSAGE(HelpTxtOptOnlyBinCache, (), "", "Fails if cached binaries are not available")
 DECLARE_MESSAGE(HelpTxtOptOnlyDownloads, (), "", "Makes best-effort attempt to download sources without building")
 DECLARE_MESSAGE(HelpTxtOptRecurse, (), "", "Allows removal of packages as part of installation")
@@ -1860,7 +1887,7 @@ DECLARE_MESSAGE(IntegrateInstallHelpLinux, (), "", "Makes installed packages ava
 DECLARE_MESSAGE(IntegrateInstallHelpWindows,
                 (),
                 "",
-                "Makes installed packages available user-wide. Requires admin privileges on first use")
+                "Makes installed packages available to MSBuild C++ projects for the current user")
 DECLARE_MESSAGE(IntegrateNonWindowsOnly,
                 (msg::command_line),
                 "",
@@ -1879,7 +1906,6 @@ DECLARE_MESSAGE(IntegrateZshHelp,
                 (),
                 "'zsh' is a terminal program which should be unlocalized.",
                 "Enable zsh tab-completion. Non-Windows only")
-DECLARE_MESSAGE(IntegrationFailedVS2015, (), "", "Integration was not applied for Visual Studio 2015.")
 DECLARE_MESSAGE(InternalCICommand,
                 (),
                 "",
@@ -1956,6 +1982,12 @@ DECLARE_MESSAGE(InvalidArgumentRequiresValidToken,
                 "",
                 "invalid argument: binary config '{binary_source}' requires a SAS token without a "
                 "preceeding '?' as the second argument")
+DECLARE_MESSAGE(
+    InvalidBinaryCacheCompressionLevel,
+    (msg::value),
+    "{value} is the supplied compression level.",
+    "Invalid binary cache compression level '{value}'. "
+    "--binary-cache-compression-level and VCPKG_BINARY_CACHE_COMPRESSION_LEVEL require a single digit (0-9).")
 DECLARE_MESSAGE(InvalidBuildInfo, (msg::error_msg), "", "Invalid BUILD_INFO file for package: {error_msg}")
 DECLARE_MESSAGE(
     InvalidBuiltInBaseline,
@@ -1999,6 +2031,10 @@ DECLARE_MESSAGE(InvalidFormatString,
                 (msg::actual),
                 "{actual} is the provided format string",
                 "invalid format string: {actual}")
+DECLARE_MESSAGE(InvalidGitObjectSha,
+                (msg::sha),
+                "",
+                "invalid git object SHA: {sha}. Expected a 40-character lowercase hexadecimal string.")
 DECLARE_MESSAGE(InvalidHexDigit, (), "", "Invalid hex digit in unicode escape")
 DECLARE_MESSAGE(InvalidIntegerConst, (msg::count), "", "Invalid integer constant: {count}")
 DECLARE_MESSAGE(InvalidLibraryMissingLinkerMembers, (), "", "Library was invalid: could not find a linker member.")
@@ -2332,6 +2368,7 @@ DECLARE_MESSAGE(PackageLicenseSpdxThisInstall,
                 (),
                 "",
                 "Packages installed in this vcpkg installation declare the following licenses:")
+DECLARE_MESSAGE(PackageNotInstalled, (msg::spec), "", "{spec} is not installed.")
 DECLARE_MESSAGE(PackageLicenseUnknown,
                 (),
                 "",
@@ -2346,6 +2383,7 @@ DECLARE_MESSAGE(PackageManipulationHeader, (), "", "Package Manipulation")
 DECLARE_MESSAGE(PackageInfoHelp, (), "", "Display detailed information on packages")
 DECLARE_MESSAGE(PackageInstallationHeader, (), "", "Package Installation")
 DECLARE_MESSAGE(PackageRootDir, (), "", "Packages directory (experimental)")
+DECLARE_MESSAGE(PackagesCached, (), "", "All packages already exist in the binary cache. Installation skipped.")
 DECLARE_MESSAGE(PackagesToInstall, (), "", "The following packages will be built and installed:")
 DECLARE_MESSAGE(PackagesToModify, (), "", "Additional packages (*) will be modified to complete this operation.")
 DECLARE_MESSAGE(PackagesToRebuild, (), "", "The following packages will be rebuilt:")
@@ -2677,7 +2715,7 @@ DECLARE_MESSAGE(PortMissingManifest2,
                 "",
                 "{package_name} port manifest missing (no vcpkg.json or CONTROL file)")
 DECLARE_MESSAGE(PortNotSupported, (msg::package_name, msg::triplet), "", "{package_name} is not supported on {triplet}")
-DECLARE_MESSAGE(PortsNoDiff, (), "", "There were no changes in the ports between the two commits.")
+DECLARE_MESSAGE(PortsNoDiff, (), "", "There were no changes in the ports.")
 DECLARE_MESSAGE(PortsRemoved, (msg::count), "", "The following {count} ports were removed:")
 DECLARE_MESSAGE(PortsUpdated, (msg::count), "", "The following {count} ports were updated:")
 DECLARE_MESSAGE(PortSupportsField, (msg::supports_expression), "", "(supports: \"{supports_expression}\")")
@@ -2690,7 +2728,7 @@ DECLARE_MESSAGE(PortVersionControlMustBeANonNegativeInteger, (), "", "\"Port-Ver
 DECLARE_MESSAGE(PrebuiltPackages, (), "", "There are packages that have not been built. To build them run:")
 DECLARE_MESSAGE(PrecheckBinaryCache, (), "", "Checking the binary cache...")
 DECLARE_MESSAGE(PreviousDeclarationWasHere, (), "", "previous declaration was here")
-DECLARE_MESSAGE(PreviousIntegrationFileRemains, (), "", "Previous integration file was not removed.")
+DECLARE_MESSAGE(PrivacyNotice, (msg::url), "", "Read the Microsoft Privacy Statement at {url}")
 DECLARE_MESSAGE(ProgramReturnedNonzeroExitCode,
                 (msg::tool_name, msg::exit_code),
                 "The program's console output is appended after this.",
@@ -2826,7 +2864,12 @@ DECLARE_MESSAGE(StartingFeatureTest,
                 (msg::value, msg::feature_spec),
                 "{value} is the position in the run, for example '1/4'",
                 "Feature Test [{value}] {feature_spec}")
-DECLARE_MESSAGE(StoreOptionMissingSha, (), "", "--store option is invalid without a sha512")
+DECLARE_MESSAGE(StoreAssetShaWithoutAssetCache,
+                (msg::sha, msg::path),
+                "",
+                "requested store of asset cache entry {sha} -> {path}, but no writable asset cache is configured")
+DECLARE_MESSAGE(StoreAssetSuccess, (msg::url, msg::path), "", "stored {path} in asset cache at {url}")
+DECLARE_MESSAGE(StoreUsingSha, (msg::sha), "", "Using {sha} to store entry in asset cache")
 DECLARE_MESSAGE(SubmittingBinaryCacheBackground,
                 (msg::spec, msg::count),
                 "",
@@ -2847,19 +2890,30 @@ DECLARE_MESSAGE(SystemApiErrorMessage,
                 (msg::system_api, msg::exit_code, msg::error_msg),
                 "",
                 "calling {system_api} failed with {exit_code} ({error_msg})")
-DECLARE_MESSAGE(SystemTargetsInstallFailed, (msg::path), "", "failed to install system targets file to {path}")
+DECLARE_MESSAGE(TelemetryNotice,
+                (msg::url),
+                "",
+                "vcpkg collects usage data in order to help us improve your experience.\n"
+                "The data collected by Microsoft is anonymous.\n"
+                "You can opt-out of telemetry by re-running the bootstrap-vcpkg script with -disableMetrics, "
+                "passing --disable-metrics to vcpkg on the command line, "
+                "or by setting the VCPKG_DISABLE_METRICS environment variable.\n\n"
+                "Read more about vcpkg telemetry at {url}")
+DECLARE_MESSAGE(ToolDataEntryVersionMissing,
+                (),
+                "",
+                "tool metadata must contain at least one of 'version' or 'min-version'")
+DECLARE_MESSAGE(ToolDataFileSchemaVersionNotSupported,
+                (msg::version),
+                "",
+                "document schema version {version} is not supported by this version of vcpkg")
+DECLARE_MESSAGE(ToolFetchFailed, (msg::tool_name), "", "Could not fetch {tool_name}.")
 DECLARE_MESSAGE(
     ToolHashMismatch,
     (msg::tool_name, msg::expected, msg::actual),
     "{expected} and {actual} are SHA512 hashes in hex format.",
     "{tool_name} appears to be already downloaded, but has an incorrect hash. Expected {expected} but was {actual}")
-DECLARE_MESSAGE(ToolFetchFailed, (msg::tool_name), "", "Could not fetch {tool_name}.")
 DECLARE_MESSAGE(ToolInWin10, (), "", "This utility is bundled with Windows 10 or later.")
-DECLARE_MESSAGE(ToolOfVersionXNotFound,
-                (msg::tool_name, msg::version),
-                "",
-                "A suitable version of {tool_name} was not found (required v{version}) and unable to automatically "
-                "download a portable one. Please install a newer version of {tool_name}")
 DECLARE_MESSAGE(ToRemovePackages,
                 (msg::command_name),
                 "",
@@ -2875,6 +2929,7 @@ DECLARE_MESSAGE(ToUpdatePackages,
                 "To update these packages and all dependencies, run\n{command_name} upgrade'")
 DECLARE_MESSAGE(TrailingCommaInArray, (), "", "Trailing comma in array")
 DECLARE_MESSAGE(TrailingCommaInObj, (), "", "Trailing comma in an object")
+DECLARE_MESSAGE(TransitiveDependencies, (), "", "Transitive dependencies")
 DECLARE_MESSAGE(TripletLabel, (), "", "Triplet:")
 DECLARE_MESSAGE(TripletFileNotFound, (msg::triplet), "", "Triplet file {triplet}.cmake not found")
 DECLARE_MESSAGE(TwoFeatureFlagsSpecified,
@@ -3122,15 +3177,26 @@ DECLARE_MESSAGE(UpdateBaselineNoExistingBuiltinBaseline,
                 "",
                 "the manifest file currently does not contain a `builtin-baseline` field; in order to "
                 "add one, pass the --{option} switch.")
+DECLARE_MESSAGE(UpdateBaselineNewDependencyVersion,
+                (msg::package_name, msg::version),
+                "example of {package_name} is zlib. example of {version} is 1.3.2#1",
+                "{package_name}: new: {version}")
 DECLARE_MESSAGE(UpdateBaselineNoUpdate,
                 (msg::url, msg::value),
                 "example of {value} is '5507daa796359fe8d45418e694328e878ac2b82f'",
-                "registry '{url}' not updated: '{value}'")
-DECLARE_MESSAGE(UpdateBaselineRemoteGitError, (msg::url), "", "git failed to fetch remote repository '{url}'")
+                "registry '{url}' not updated: {value}")
+DECLARE_MESSAGE(UpdateBaselineRemovedDependencyVersion,
+                (msg::package_name, msg::version),
+                "example of {package_name} is zlib. example of {version} is 1.3.2#1",
+                "{package_name}: removed: {version}")
+DECLARE_MESSAGE(UpdateBaselineVersionUpdates,
+                (),
+                "",
+                "Updating baselines has resulted in the following version updates:")
 DECLARE_MESSAGE(UpdateBaselineUpdatedBaseline,
                 (msg::url, msg::old_value, msg::new_value),
                 "example of {old_value}, {new_value} is '5507daa796359fe8d45418e694328e878ac2b82f'",
-                "updated registry '{url}': baseline '{old_value}' -> '{new_value}'")
+                "updated registry '{url}': {old_value} -> {new_value}")
 DECLARE_MESSAGE(
     UpgradeInManifest,
     (),
@@ -3160,7 +3226,7 @@ DECLARE_MESSAGE(Utf8ConversionFailed, (), "", "Failed to convert to UTF-8")
 DECLARE_MESSAGE(VcpkgCeIsExperimental,
                 (),
                 "The name of the feature is 'vcpkg-artifacts' and should be singular despite ending in s",
-                "vcpkg-artifacts is experimental and may change at any time.")
+                "vcpkg artifacts will be removed shortly after July 1, 2026.")
 DECLARE_MESSAGE(
     VcpkgCompletion,
     (msg::value, msg::path),

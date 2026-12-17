@@ -327,56 +327,84 @@ try
     # This is both the selected baseline as well as the current HEAD
     Require-FileExists $env:X_VCPKG_REGISTRIES_CACHE/git-trees/$gitMainRefVersionsObject
     Require-FileExists $env:X_VCPKG_REGISTRIES_CACHE/git-trees/$gitSecondaryRefVersionsObject
-    # Dry run does not create a lockfile
     Require-FileNotExists $installRoot/vcpkg/vcpkg-lock.json
 
     Run-Vcpkg install @commonArgs '--feature-flags=registries,manifests'
     Throw-IfFailed
+    Require-FileNotExists $installRoot/vcpkg/vcpkg-lock.json
 
-    $expectedVcpkgLockJson = "{$(ConvertTo-Json $gitRegistryUpstream):{
-        `"HEAD`" : `"$gitMainBaselineCommit`",
-        `"$gitSecondaryBranch`" : `"$gitSecondaryBaselineCommit`"
-    }}"
+    # Using the cached refs in the registries git repo means we can reinstall without pulling from the upstream registry,
+    # even after deleting both the installed tree and the upstream repository.
+    Remove-Item -Recurse -Force $installRoot -ErrorAction SilentlyContinue
+    Require-FileNotExists $installRoot
+    Remove-Item -Recurse -Force $gitRegistryUpstream -ErrorAction SilentlyContinue
+    Require-FileNotExists $gitRegistryUpstream
 
-    Require-JsonFileEquals $installRoot/vcpkg/vcpkg-lock.json $expectedVcpkgLockJson
+    Run-Vcpkg install @commonArgs '--feature-flags=registries,manifests'
+    Throw-IfFailed
 
-    # Using the lock file means we can reinstall without pulling from the upstream registry
-    $vcpkgConfigurationJson = @{
-        "default-registry" = $null;
+    # Autocomplete should list cached git registry ports via default-registry and wildcard patterns without needing the upstream repo.
+    $autocompleteConfig = @{
+        "default-registry" = @{
+            "kind" = "git";
+            "repository" = $gitRegistryUpstream;
+            "baseline" = $gitMainBaselineCommit;
+        };
         "registries" = @(
             @{
                 "kind" = "git";
-                "repository" = "/"; # An invalid repository
-                "baseline" = $gitMainBaselineCommit;
-                 "packages" = @( "vcpkg-internal-e2e-test-port" )
-            },
-            @{
-                "kind" = "git";
-                "repository" = "/"; # An invalid repository
+                "repository" = $gitRegistryUpstream;
                 "reference" = $gitSecondaryBranch;
                 "baseline" = $gitSecondaryBaselineCommit;
-                 "packages" = @( "vcpkg-internal-e2e-test-port2" )
+                "packages" = @( "vcpkg-internal-e2e-test-port2*" )
             }
         )
+    }
+    Set-Content -Path 'vcpkg-configuration.json' `
+        -Value (ConvertTo-Json -Depth 5 -InputObject $autocompleteConfig)
+    $autocompleteOut = Run-VcpkgAndCaptureOutput autocomplete install vcpkg-internal-e2e-test-
+    Throw-IfFailed
+    Throw-IfNonContains -Actual $autocompleteOut -Expected 'vcpkg-internal-e2e-test-port'
+    Throw-IfNonContains -Actual $autocompleteOut -Expected 'vcpkg-internal-e2e-test-port2'
+
+    # Portable Git is only available on Windows; elsewhere forcing downloads still permits system Git.
+    if ($IsWindows) {
+        $oldDownloads = $env:VCPKG_DOWNLOADS
+        $oldForceDownloaded = $env:VCPKG_FORCE_DOWNLOADED_BINARIES
+        $oldAssetSources = $env:X_VCPKG_ASSET_SOURCES
+        try {
+            $env:VCPKG_DOWNLOADS = Join-Path $TestingRoot 'autocomplete-empty-downloads'
+            $env:VCPKG_FORCE_DOWNLOADED_BINARIES = '1'
+            $env:X_VCPKG_ASSET_SOURCES = 'clear;x-block-origin'
+            $autocompleteOut = Run-VcpkgAndCaptureBoth autocomplete install vcpkg-internal-e2e-test-
+            Throw-IfFailed
+            Throw-IfContains -Actual $autocompleteOut -Expected 'A suitable version of git was not found'
+            Throw-IfContains -Actual $autocompleteOut -Expected 'vcpkg-internal-e2e-test-port'
+        } finally {
+            $env:VCPKG_DOWNLOADS = $oldDownloads
+            $env:VCPKG_FORCE_DOWNLOADED_BINARIES = $oldForceDownloaded
+            $env:X_VCPKG_ASSET_SOURCES = $oldAssetSources
+        }
     }
 
     Set-Content -Path 'vcpkg-configuration.json' `
         -Value (ConvertTo-Json -Depth 5 -InputObject $vcpkgConfigurationJson)
 
-    Remove-Item -Recurse -Force $installRoot -ErrorAction SilentlyContinue
-    Require-FileNotExists $installRoot
-    New-Item -Path $installRoot/vcpkg -ItemType Directory
-    # We pre-seed the install root with a lockfile for the invalid repository, so it isn't actually fetched from
-    $vcpkgLockJson = @{
-        "/" = @{
-            "HEAD" = $gitMainBaselineCommit;
-            $gitSecondaryBranch = $gitSecondaryBaselineCommit
+    # Requesting a version absent from the cached versions database must fall back to fetching from the upstream,
+    # which fails now that the upstream repository has been deleted. (That is, this is showing what happens if the
+    # cached refs mechanism above failed: attempting a re-fetch fails)
+    $vcpkgJson["overrides"] = @(
+        @{
+            "name" = "vcpkg-internal-e2e-test-port";
+            "version-string" = "99.0.0";
         }
-    }
-   New-Item -Path $installRoot/vcpkg/vcpkg-lock.json -ItemType File `
-        -Value (ConvertTo-Json -Depth 5 -InputObject $vcpkgLockJson)
-    Run-Vcpkg install @commonArgs '--feature-flags=registries,manifests'
-    Throw-IfFailed
+    )
+    Set-Content -Path 'vcpkg.json' `
+        -Value (ConvertTo-Json -Depth 5 -InputObject $vcpkgJson)
+    $out = Run-VcpkgAndCaptureOutput install @commonArgs '--feature-flags=registries,manifests' --dry-run
+    Throw-IfNotFailed
+    Throw-IfNonContains -Actual $out -Expected "Fetching registry information from $gitRegistryUpstream (HEAD)..."
+    Throw-IfNonContains -Actual $out -Expected 'does not appear to be a git repository'
 }
 finally
 {
@@ -555,3 +583,273 @@ finally
 {
     Pop-Location
 }
+
+# test historical multi-file tree extraction from a --filter=tree:0 partial clone
+Write-Trace "test historical multi-file tree extraction from a --filter=tree:0 clone"
+Refresh-TestRoot
+New-Item -ItemType Directory -Force $env:X_VCPKG_REGISTRIES_CACHE | Out-Null
+$tree0Upstream = "$TestingRoot/tree0-registry-upstream"
+$tree0Clone = "$TestingRoot/tree0-registry-clone"
+$tree0ManifestDir = "$TestingRoot/tree0-manifest"
+
+New-Item -Path $tree0Upstream -ItemType Directory | Out-Null
+$tree0Upstream = (Get-Item $tree0Upstream).FullName
+
+$extraFileCount = 12
+$expectedFiles = @{}
+
+Push-Location $tree0Upstream
+try
+{
+    $CurrentTest = 'git init tree0 upstream'
+    git @gitConfigOptions init .
+    Throw-IfFailed
+    git config uploadpack.allowFilter true
+    Throw-IfFailed
+    git config uploadpack.allowAnySHA1InWant true
+    Throw-IfFailed
+
+    # Commit 1: historical multi-file port (v1.0.0)
+    New-Item -Path './ports/tree0-test-port/nested' -ItemType Directory | Out-Null
+    $v1Manifest = '{"name":"tree0-test-port","version":"1.0.0"}'
+    $v1Portfile = "# historical portfile v1.0.0`nset(VCPKG_POLICY_EMPTY_PACKAGE enabled)`n"
+    Set-Content -LiteralPath './ports/tree0-test-port/vcpkg.json' -Value $v1Manifest -Encoding Ascii -NoNewline
+    Set-Content -LiteralPath './ports/tree0-test-port/portfile.cmake' -Value $v1Portfile -Encoding Ascii -NoNewline
+    $expectedFiles['vcpkg.json'] = $v1Manifest
+    $expectedFiles['portfile.cmake'] = $v1Portfile
+
+    for ($i = 1; $i -le $extraFileCount; $i++) {
+        $rel = "file-$i.txt"
+        $content = "historical content $i"
+        Set-Content -LiteralPath "./ports/tree0-test-port/$rel" -Value $content -Encoding Ascii -NoNewline
+        $expectedFiles[$rel] = $content
+    }
+    $nestedContent = "historical nested content"
+    Set-Content -LiteralPath './ports/tree0-test-port/nested/subfile.txt' -Value $nestedContent -Encoding Ascii -NoNewline
+    $expectedFiles['nested/subfile.txt'] = $nestedContent
+
+    $CurrentTest = 'git commit tree0 v1'
+    git @gitConfigOptions add -A
+    Throw-IfFailed
+    git @gitConfigOptions commit -m 'add tree0-test-port 1.0.0'
+    Throw-IfFailed
+
+    $v1GitTree = (git rev-parse 'HEAD:ports/tree0-test-port').Trim()
+    Throw-IfFailed
+
+    # Commit 2: update all port files (v2.0.0) and record both versions in the versions database
+    $v2Manifest = '{"name":"tree0-test-port","version":"2.0.0"}'
+    Set-Content -LiteralPath './ports/tree0-test-port/vcpkg.json' -Value $v2Manifest -Encoding Ascii -NoNewline
+    Set-Content -LiteralPath './ports/tree0-test-port/portfile.cmake' -Value "# updated portfile v2.0.0`nset(VCPKG_POLICY_EMPTY_PACKAGE enabled)`n" -Encoding Ascii -NoNewline
+    for ($i = 1; $i -le $extraFileCount; $i++) {
+        Set-Content -LiteralPath "./ports/tree0-test-port/file-$i.txt" -Value "updated content $i" -Encoding Ascii -NoNewline
+    }
+    Set-Content -LiteralPath './ports/tree0-test-port/nested/subfile.txt' -Value "updated nested content" -Encoding Ascii -NoNewline
+
+    $CurrentTest = 'git commit tree0 v2'
+    git @gitConfigOptions add -A
+    Throw-IfFailed
+    git @gitConfigOptions commit -m 'update tree0-test-port to 2.0.0'
+    Throw-IfFailed
+
+    $v2GitTree = (git rev-parse 'HEAD:ports/tree0-test-port').Trim()
+    Throw-IfFailed
+
+    New-Item -Path './versions/t-' -ItemType Directory | Out-Null
+    $versionsJson = @{
+        "versions" = @(
+            @{
+                "version" = "2.0.0";
+                "git-tree" = $v2GitTree
+            },
+            @{
+                "version" = "1.0.0";
+                "git-tree" = $v1GitTree
+            }
+        )
+    }
+    $baselineJson = @{
+        "default" = @{
+            "tree0-test-port" = @{
+                "baseline" = "2.0.0"
+            }
+        }
+    }
+    Set-Content -LiteralPath './versions/t-/tree0-test-port.json' -Value (ConvertTo-Json -Depth 5 -InputObject $versionsJson) -Encoding Ascii
+    Set-Content -LiteralPath './versions/baseline.json' -Value (ConvertTo-Json -Depth 5 -InputObject $baselineJson) -Encoding Ascii
+
+    $CurrentTest = 'git commit tree0 versions'
+    git @gitConfigOptions add -A
+    Throw-IfFailed
+    git @gitConfigOptions commit --amend --no-edit
+    Throw-IfFailed
+
+    $tree0BaselineCommit = (git rev-parse HEAD).Trim()
+    Throw-IfFailed
+}
+finally
+{
+    Pop-Location
+}
+
+$CurrentTest = 'git clone --no-local --filter=tree:0'
+git @gitConfigOptions clone --no-local --filter=tree:0 $tree0Upstream $tree0Clone
+Throw-IfFailed
+
+$packDir = Join-Path $tree0Clone '.git/objects/pack'
+$promisorBefore = (Get-ChildItem -LiteralPath $packDir -Filter '*.promisor').Count
+if ($promisorBefore -lt 1) {
+    throw "Expected at least one promisor packfile in --filter=tree:0 clone, got $promisorBefore"
+}
+
+# Request historical 1.0.0 via override against the HEAD baseline so baseline.json is already local
+# and only the historical multi-file port tree requires promisor fetches.
+New-Item -Path $tree0ManifestDir -ItemType Directory | Out-Null
+$tree0Manifest = @{
+    "name" = "tree0-consumer";
+    "version" = "1.0.0";
+    "builtin-baseline" = $tree0BaselineCommit;
+    "dependencies" = @("tree0-test-port");
+    "overrides" = @(
+        @{
+            "name" = "tree0-test-port";
+            "version" = "1.0.0"
+        }
+    )
+}
+Set-Content -LiteralPath "$tree0ManifestDir/vcpkg.json" -Value (ConvertTo-Json -Depth 5 -InputObject $tree0Manifest) -Encoding Ascii
+
+Run-Vcpkg install @commonArgs --dry-run `
+    "--x-builtin-ports-root=$tree0Clone/ports" `
+    "--x-builtin-registry-versions-dir=$tree0Clone/versions" `
+    "--x-manifest-root=$tree0ManifestDir"
+Throw-IfFailed
+
+$promisorAfter = (Get-ChildItem -LiteralPath $packDir -Filter '*.promisor').Count
+$promisorDelta = $promisorAfter - $promisorBefore
+Write-Host "Promisor packfiles before=$promisorBefore after=$promisorAfter delta=$promisorDelta (expected files=$($expectedFiles.Count))"
+if ($promisorDelta -lt 1) {
+    throw "Expected promisor fetch(es) for historical tree extraction, but promisor packfile count did not increase (before=$promisorBefore, after=$promisorAfter)"
+}
+# Batched read-tree --reset -u performs O(1) promisor fetches (typically 2: trees + blobs),
+# whereas per-blob checkout-index performs 1 + N fetches (16 for 15 files).
+if ($promisorDelta -gt 4) {
+    throw "Promisor fetches grew with file count: delta=$promisorDelta for $($expectedFiles.Count) files"
+}
+
+$extractedTreeDir = Join-Path $buildtreesRoot "versioning_/versions/tree0-test-port/$v1GitTree"
+foreach ($entry in $expectedFiles.GetEnumerator()) {
+    $extractedFile = Join-Path $extractedTreeDir $entry.Key
+    Require-FileExists $extractedFile
+    $actual = Get-Content -LiteralPath $extractedFile -Raw
+    if ($actual -ne $entry.Value) {
+        throw "Extracted file '$($entry.Key)' mismatch.`nExpected: $($entry.Value)`nActual: $actual"
+    }
+}
+
+# test that git registry fetches do not auto-follow tags into the shared registries cache
+Write-Trace "test git registry fetches do not import tags"
+Refresh-TestRoot
+New-Item -ItemType Directory -Force $env:X_VCPKG_REGISTRIES_CACHE | Out-Null
+$tagRegistryDir = "$TestingRoot/tag-conflict-registry"
+New-Item -Path $tagRegistryDir -ItemType Directory | Out-Null
+$tagRegistryDir = (Get-Item $tagRegistryDir).FullName
+
+Push-Location $tagRegistryDir
+try
+{
+    $CurrentTest = 'git init tag-conflict-registry'
+    git @gitConfigOptions init . --initial-branch=main
+    Throw-IfFailed
+
+    New-Item -Path './versions' -ItemType Directory | Out-Null
+    Set-Content -LiteralPath './versions/baseline.json' -Value '{"default":{}}'
+
+    $CurrentTest = 'git commit initial tagged commit'
+    git @gitConfigOptions add versions/baseline.json
+    Throw-IfFailed
+    git @gitConfigOptions commit -m 'initial commit'
+    Throw-IfFailed
+    git @gitConfigOptions -c tag.gpgSign=false tag rel
+    Throw-IfFailed
+
+    $firstBaseline = (git rev-parse HEAD).Trim()
+    Throw-IfFailed
+
+    Set-Content -LiteralPath './vcpkg.json' -Value '{}'
+    Set-Content -LiteralPath './vcpkg-configuration.json' -Value (ConvertTo-Json -Depth 5 -InputObject @{
+        'default-registry' = @{
+            'kind' = 'git'
+            'baseline' = ''
+            'repository' = $tagRegistryDir
+        }
+    })
+
+    $CurrentTest = 'vcpkg x-update-baseline with rel tag'
+    Run-Vcpkg x-update-baseline
+    Throw-IfFailed
+
+    $configAfterFirst = Get-Content -LiteralPath './vcpkg-configuration.json' | ConvertFrom-Json -AsHashTable
+    if ($configAfterFirst['default-registry']['baseline'] -ne $firstBaseline) {
+        throw "Expected baseline '$firstBaseline', got '$($configAfterFirst['default-registry']['baseline'])'"
+    }
+
+    $cacheGitDir = Join-Path $env:X_VCPKG_REGISTRIES_CACHE 'git/.git'
+    $importedTags = @(git "--git-dir=$cacheGitDir" tag)
+    Throw-IfFailed
+    if ($importedTags.Count -ne 0) {
+        throw "Expected no tags imported into registries cache, found: $($importedTags -join ', ')"
+    }
+
+    # Replace tag `rel` with `rel/2025` (a directory/file conflict if tags were imported)
+    $CurrentTest = 'git replace tag rel with rel/2025'
+    git @gitConfigOptions tag -d rel
+    Throw-IfFailed
+    git @gitConfigOptions commit --allow-empty -m 'second commit'
+    Throw-IfFailed
+    git @gitConfigOptions -c tag.gpgSign=false tag rel/2025
+    Throw-IfFailed
+
+    $secondBaseline = (git rev-parse HEAD).Trim()
+    Throw-IfFailed
+
+    $CurrentTest = 'vcpkg x-update-baseline with rel/2025 tag'
+    Run-Vcpkg x-update-baseline
+    Throw-IfFailed
+
+    $configAfterSecond = Get-Content -LiteralPath './vcpkg-configuration.json' | ConvertFrom-Json -AsHashTable
+    if ($configAfterSecond['default-registry']['baseline'] -ne $secondBaseline) {
+        throw "Expected baseline '$secondBaseline', got '$($configAfterSecond['default-registry']['baseline'])'"
+    }
+
+    # Also verify an explicit tag reference still fetches without importing tags into refs/tags/
+    Set-Content -LiteralPath './vcpkg-configuration.json' -Value (ConvertTo-Json -Depth 5 -InputObject @{
+        'default-registry' = @{
+            'kind' = 'git'
+            'baseline' = ''
+            'repository' = $tagRegistryDir
+            'reference' = 'rel/2025'
+        }
+    })
+
+    $CurrentTest = 'vcpkg x-update-baseline with explicit tag reference'
+    Run-Vcpkg x-update-baseline
+    Throw-IfFailed
+
+    $configAfterTagRef = Get-Content -LiteralPath './vcpkg-configuration.json' | ConvertFrom-Json -AsHashTable
+    if ($configAfterTagRef['default-registry']['baseline'] -ne $secondBaseline) {
+        throw "Expected baseline '$secondBaseline' for tag reference, got '$($configAfterTagRef['default-registry']['baseline'])'"
+    }
+
+    $importedTagsAfter = @(git "--git-dir=$cacheGitDir" tag)
+    Throw-IfFailed
+    if ($importedTagsAfter.Count -ne 0) {
+        throw "Expected no tags imported into registries cache after tag ref fetch, found: $($importedTagsAfter -join ', ')"
+    }
+}
+finally
+{
+    Pop-Location
+}
+
+

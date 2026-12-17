@@ -34,9 +34,6 @@ namespace vcpkg
         // /vcpkg/issue_body.md, where the body of a GitHub issue is written on install failure to make it convenient
         // for users to pass to `gh`
         Path issue_body_path() const { return vcpkg_dir() / FileIssueBodyMD; }
-        // vcpkg/vcpkg-lock.json stores information about data fetched in resolving registry references
-        // (this is the 'npm lockfile' meaning of lockfile, not a file system lock)
-        Path lockfile_path() const { return vcpkg_dir() / FileVcpkgLock; }
         // vcpkg/manifest-info.json, stores the path to the manifest file from which an installed tree was generated;
         // this helps tools like component governance that want to report errors about dependencies detected in this
         // installed tree be reported in the file that led to them being installed.
@@ -75,6 +72,7 @@ namespace vcpkg
         // <name>
         Path share_dir(const PackageSpec& p) const { return triplet_dir(p.triplet()) / FileShare / p.name(); }
         Path usage_file(const PackageSpec& p) const { return share_dir(p) / FileUsage; }
+        Path usage_accurate_file(const PackageSpec& p) const { return share_dir(p) / FileUsageAccurate; }
         Path spdx_file(const PackageSpec& p) const { return share_dir(p) / FileVcpkgSpdxJson; }
         Path vcpkg_port_config_cmake(const PackageSpec& p) const { return share_dir(p) / FileVcpkgPortConfig; }
 

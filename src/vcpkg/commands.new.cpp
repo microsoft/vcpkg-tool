@@ -136,11 +136,11 @@ namespace vcpkg
         const auto& current_configuration = paths.get_configuration();
         const auto parsed = args.parse_arguments(CommandNewMetadata);
 
-        const bool option_application = Util::Sets::contains(parsed.switches, SwitchApplication);
-        const bool option_single_file = Util::Sets::contains(parsed.switches, SwitchSingleFile);
-        const bool option_version_relaxed = Util::Sets::contains(parsed.switches, SwitchVersionRelaxed);
-        const bool option_version_date = Util::Sets::contains(parsed.switches, SwitchVersionDate);
-        const bool option_version_string = Util::Sets::contains(parsed.switches, SwitchVersionString);
+        const bool option_application = parsed.switch_on(SwitchApplication);
+        const bool option_single_file = parsed.switch_on(SwitchSingleFile);
+        const bool option_version_relaxed = parsed.switch_on(SwitchVersionRelaxed);
+        const bool option_version_date = parsed.switch_on(SwitchVersionDate);
+        const bool option_version_string = parsed.switch_on(SwitchVersionString);
 
         const std::string* name = parsed.read_setting(SwitchName);
         const std::string* version = parsed.read_setting(SwitchVersion);
@@ -181,7 +181,6 @@ namespace vcpkg
 
         if (!configuration.default_reg.has_value())
         {
-            // fill out the default baseline if we don't have one yet
             auto maybe_current_builtin_sha = paths.get_current_git_sha();
             if (auto current_builtin_sha = maybe_current_builtin_sha.get())
             {
@@ -191,17 +190,6 @@ namespace vcpkg
                 default_registry.baseline.emplace(*current_builtin_sha);
                 configuration.default_reg.emplace(std::move(default_registry));
             }
-        }
-
-        if (configuration.registries.empty())
-        {
-            // fill out default registries if there aren't any
-            RegistryConfig default_ms_registry;
-            default_ms_registry.kind.emplace(JsonIdArtifact);
-            default_ms_registry.name.emplace(JsonIdMicrosoft);
-            default_ms_registry.location.emplace(
-                "https://github.com/microsoft/vcpkg-ce-catalog/archive/refs/heads/main.zip");
-            configuration.registries.emplace_back(std::move(default_ms_registry));
         }
 
         if (option_single_file)

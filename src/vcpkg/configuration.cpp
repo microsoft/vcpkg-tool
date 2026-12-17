@@ -675,19 +675,16 @@ namespace vcpkg
 {
     static ExpectedL<Optional<std::string>> get_baseline_from_git_repo(const VcpkgPaths& paths,
                                                                        StringView url,
-                                                                       std::string reference)
+                                                                       StringView reference)
     {
-        auto res = paths.git_fetch_from_remote_registry(url, reference);
-        if (auto p = res.get())
+        const ExpectedL<std::string>* maybe_commit = paths.git_find_fetched_remote_registry_commit(url, reference);
+        if (!maybe_commit)
         {
-            return Optional<std::string>(std::move(*p));
+            msg::println(msgFetchingRegistryInfo, msg::url = url, msg::value = reference);
+            maybe_commit = &paths.git_fetch_from_remote_registry(url, reference);
         }
-        else
-        {
-            return msg::format(msgUpdateBaselineRemoteGitError, msg::url = url)
-                .append_raw('\n')
-                .append_raw(Strings::trim(res.error()));
-        }
+
+        return maybe_commit->map([](const std::string& commit_id) { return Optional<std::string>(commit_id); });
     }
 
     ExpectedL<Optional<std::string>> RegistryConfig::get_latest_baseline(const VcpkgPaths& paths) const

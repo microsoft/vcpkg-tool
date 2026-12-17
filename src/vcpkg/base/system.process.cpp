@@ -20,10 +20,17 @@ extern char** environ;
 #include <mach-o/dyld.h>
 #endif
 
-#if defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+#if defined(__FreeBSD__) || defined(__NetBSD__)
 extern char** environ;
 #include <sys/sysctl.h>
 #include <sys/wait.h>
+#endif
+
+#if defined(__OpenBSD__)
+extern char** environ;
+#include <unistd.h>
+
+#include <sys/sysctl.h>
 #endif
 
 #if defined(__SVR4) && defined(__sun)
@@ -33,6 +40,7 @@ extern char** environ;
 #endif
 
 #if defined(_WIN32)
+#include <Ntsecapi.h>
 #include <Psapi.h>
 #include <TlHelp32.h>
 #include <sddl.h>
@@ -168,7 +176,7 @@ namespace vcpkg
         if (content.empty() || Strings::find_first_of(content,
                                                       " \t\n\r\"\\`$,;&^|'()"
 #if !defined(_WIN32)
-                                                      "*?[#"
+                                                      "*?[#<>~{}"
 #endif // ^^^ !_WIN32
                                                       ) != content.end())
         {
@@ -198,8 +206,9 @@ namespace vcpkg
 #else
             // On non-Windows, `\` is the escape character and always requires doubling. Inner double-quotes must be
             // escaped. Additionally, '`' and '$' must be escaped or they will retain their special meaning in the
-            // shell. Characters like '*', '?', '[', and '#' are handled by deciding to quote the whole argument;
-            // once inside double quotes, they no longer need per-character escaping before invoking /bin/sh.
+            // shell. Characters like '*', '?', '[', '#', '<', '>', '~', '{', and '}' are handled by deciding to
+            // quote the whole argument; once inside double quotes, they no longer need per-character escaping
+            // before invoking /bin/sh.
             target.push_back('"');
             for (auto ch : content)
             {
@@ -248,6 +257,11 @@ namespace vcpkg
         Checks::check_exit(VCPKG_LINE_INFO, len > 0, "Could not determine current executable path.");
         return Path(exePath, len - 1);
 #elif defined(__OpenBSD__)
+        char buf[PATH_MAX];
+        char* exePath = nullptr;
+#if defined(HAVE_GETEXECPATH)
+        if (getexecpath(buf, sizeof(buf)) == 0) exePath = buf;
+#else
         int mib[4] = {CTL_KERN, KERN_PROC_ARGS, getpid(), KERN_PROC_ARGV};
         size_t argc = 0;
         auto argc_query = sysctl(mib, 4, nullptr, &argc, nullptr, 0);
@@ -256,8 +270,8 @@ namespace vcpkg
         std::vector<char*> argv(argc);
         auto argv_query = sysctl(mib, 4, &argv[0], &argc, nullptr, 0);
         Checks::check_exit(VCPKG_LINE_INFO, argv_query == 0, "Could not determine current executable path.");
-        char buf[PATH_MAX];
-        char* exePath(realpath(argv[0], buf));
+        exePath = realpath(argv[0], buf);
+#endif
         Checks::check_exit(VCPKG_LINE_INFO, exePath != nullptr, "Could not determine current executable path.");
         return Path(exePath);
 #elif defined(__SVR4) && defined(__sun)
@@ -651,6 +665,8 @@ namespace vcpkg
             "Z_VCPKG_UNDO",
             // Ensures that the escape hatch persists to recursive vcpkg invocations like x-download
             "VCPKG_KEEP_ENV_VARS",
+            // Enable REVOKE_BEST_EFFORT for libcurl downloads (same as curl --ssl-revoke-best-effort)
+            "VCPKG_SSL_REVOKE_BEST_EFFORT",
             // Enables Xbox SDKs
             "GameDKLatest",
             "GRDKLatest",
@@ -763,6 +779,8 @@ namespace vcpkg
 #endif
     }
 
+    void Environment::add_remove_entry(StringView key) { m_remove_entries.emplace_back(key.to_string()); }
+
     Optional<std::string> Environment::remove_entry(StringView key)
     {
 #if defined(_WIN32)
@@ -863,6 +881,7 @@ namespace vcpkg
     }
 
     const Environment::string_t& Environment::get() const { return m_env_data; }
+    const std::vector<std::string>& Environment::remove_entries() const { return m_remove_entries; }
 
     const Environment& get_clean_environment()
     {
@@ -1020,52 +1039,102 @@ namespace
         std::vector<unsigned char> buffer;
     };
 
-    struct AnonymousPipe
+    struct SddlSecurityDescriptor
+    {
+        PSECURITY_DESCRIPTOR sd;
+
+        explicit SddlSecurityDescriptor(const wchar_t* sddl) : sd{}
+        {
+            Checks::check_exit(VCPKG_LINE_INFO,
+                               ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, 0));
+        }
+
+        ~SddlSecurityDescriptor() { LocalFree(sd); }
+
+        SddlSecurityDescriptor(const SddlSecurityDescriptor&) = delete;
+        SddlSecurityDescriptor& operator=(const SddlSecurityDescriptor&) = delete;
+    };
+
+    Optional<std::wstring> create_random_pipe_name(DiagnosticContext& context,
+                                                   StringLiteral direction,
+                                                   std::int32_t debug_id)
+    {
+        unsigned int random[4]{};
+        if (!RtlGenRandom(random, sizeof(random)))
+        {
+            context.report_system_error("RtlGenRandom", ERROR_FUNCTION_FAILED);
+            return nullopt;
+        }
+
+        return Strings::to_utf16(fmt::format(R"(\\.\pipe\local\vcpkg-{}-{:08x}{:08x}{:08x}{:08x}-{}-{})",
+                                             direction,
+                                             random[0],
+                                             random[1],
+                                             random[2],
+                                             random[3],
+                                             GetCurrentProcessId(),
+                                             debug_id));
+    }
+
+    // An input pipe to capture stdout/stderr from a child process
+    struct OverlappedInputPipe
     {
         HANDLE read_pipe = INVALID_HANDLE_VALUE;
         HANDLE write_pipe = INVALID_HANDLE_VALUE;
 
-        AnonymousPipe() = default;
-        AnonymousPipe(const AnonymousPipe&) = delete;
-        AnonymousPipe& operator=(const AnonymousPipe&) = delete;
-        ~AnonymousPipe()
+        OverlappedInputPipe() = default;
+        OverlappedInputPipe(const OverlappedInputPipe&) = delete;
+        OverlappedInputPipe& operator=(const OverlappedInputPipe&) = delete;
+        ~OverlappedInputPipe()
         {
             close_handle_mark_invalid(read_pipe);
             close_handle_mark_invalid(write_pipe);
         }
 
-        bool create(DiagnosticContext& context)
+        bool create(DiagnosticContext& context, std::int32_t debug_id)
         {
             Checks::check_exit(VCPKG_LINE_INFO, read_pipe == INVALID_HANDLE_VALUE);
             Checks::check_exit(VCPKG_LINE_INFO, write_pipe == INVALID_HANDLE_VALUE);
-            SECURITY_ATTRIBUTES anonymousSa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-            if (!CreatePipe(&read_pipe, &write_pipe, &anonymousSa, 0))
+
+            // DACL: Allow; FILE_READ + FILE_WRITE;;;OWNER_RIGHTS
+            static SddlSecurityDescriptor creator_owner_sd(L"D:(A;;FRFW;;;OW)");
+            SECURITY_ATTRIBUTES namedPipeSa{sizeof(SECURITY_ATTRIBUTES), creator_owner_sd.sd, FALSE};
+            auto pipe_name = create_random_pipe_name(context, "from-stdout", debug_id);
+            if (!pipe_name)
             {
-                context.report_system_error("CreatePipe", GetLastError());
+                return false;
+            }
+
+            read_pipe = CreateNamedPipeW(pipe_name.get()->c_str(),
+                                         PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                                         PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
+                                         1,     // nMaxInstances
+                                         0,     // nOutBufferSize (unused / PIPE_ACCESS_INBOUND)
+                                         65535, // nInBufferSize
+                                         0,     // nDefaultTimeout (only for WaitPipe; unused)
+                                         &namedPipeSa);
+            if (read_pipe == INVALID_HANDLE_VALUE)
+            {
+                context.report_system_error("CreateNamedPipeW stdout", GetLastError());
+                return false;
+            }
+
+            SECURITY_ATTRIBUTES openSa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+            write_pipe = CreateFileW(pipe_name.get()->c_str(),
+                                     FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                                     0,
+                                     &openSa,
+                                     OPEN_EXISTING,
+                                     0,
+                                     0);
+            if (write_pipe == INVALID_HANDLE_VALUE)
+            {
+                context.report_system_error("CreateFileW stdout", GetLastError());
                 return false;
             }
 
             return true;
         }
-    };
-
-    struct CreatorOnlySecurityDescriptor
-    {
-        PSECURITY_DESCRIPTOR sd;
-
-        CreatorOnlySecurityDescriptor() : sd{}
-        {
-            // DACL:
-            //  ACE 0: Allow; FILE_READ;;;OWNER_RIGHTS
-            Checks::check_exit(
-                VCPKG_LINE_INFO,
-                ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;FR;;;OW)", SDDL_REVISION_1, &sd, 0));
-        }
-
-        ~CreatorOnlySecurityDescriptor() { LocalFree(sd); }
-
-        CreatorOnlySecurityDescriptor(const CreatorOnlySecurityDescriptor&) = delete;
-        CreatorOnlySecurityDescriptor& operator=(const CreatorOnlySecurityDescriptor&) = delete;
     };
 
     // An output pipe to use as stdin for a child process
@@ -1088,13 +1157,16 @@ namespace
             Checks::check_exit(VCPKG_LINE_INFO, read_pipe == INVALID_HANDLE_VALUE);
             Checks::check_exit(VCPKG_LINE_INFO, write_pipe == INVALID_HANDLE_VALUE);
 
-            static CreatorOnlySecurityDescriptor creator_owner_sd;
+            // DACL: Allow; FILE_READ;;;OWNER_RIGHTS
+            static SddlSecurityDescriptor creator_owner_sd(L"D:(A;;FR;;;OW)");
             SECURITY_ATTRIBUTES namedPipeSa{sizeof(SECURITY_ATTRIBUTES), creator_owner_sd.sd, FALSE};
-            std::wstring pipe_name{Strings::to_utf16(
-                fmt::format(R"(\\.\pipe\local\vcpkg-to-stdin-A8B4F218-4DB1-4A3E-8E5B-C41F1633F627-{}-{})",
-                            GetCurrentProcessId(),
-                            debug_id))};
-            write_pipe = CreateNamedPipeW(pipe_name.c_str(),
+            auto pipe_name = create_random_pipe_name(context, "to-stdin", debug_id);
+            if (!pipe_name)
+            {
+                return false;
+            }
+
+            write_pipe = CreateNamedPipeW(pipe_name.get()->c_str(),
                                           PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
                                           PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
                                           1,     // nMaxInstances
@@ -1109,7 +1181,7 @@ namespace
             }
 
             SECURITY_ATTRIBUTES openSa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-            read_pipe = CreateFileW(pipe_name.c_str(), FILE_GENERIC_READ, 0, &openSa, OPEN_EXISTING, 0, 0);
+            read_pipe = CreateFileW(pipe_name.get()->c_str(), FILE_GENERIC_READ, 0, &openSa, OPEN_EXISTING, 0, 0);
             if (read_pipe == INVALID_HANDLE_VALUE)
             {
                 context.report_system_error("CreateFileW stdin", GetLastError());
@@ -1142,9 +1214,18 @@ namespace
         int32_t debug_id;
     };
 
+    struct OverlappedReadStatus : OVERLAPPED
+    {
+        HANDLE* target;
+        char* buf;
+        const std::function<void(char*, size_t)>* raw_cb;
+        int32_t debug_id;
+        bool pending;
+    };
+
     struct RedirectedProcessInfo
     {
-        AnonymousPipe stdout_pipe;
+        OverlappedInputPipe stdout_pipe;
         OverlappedOutputPipe stdin_pipe;
         ProcessInfo proc_info;
 
@@ -1209,42 +1290,60 @@ namespace
                 }
             }
 
-            DWORD bytes_read = 0;
+            static const auto stdout_completion_routine =
+                [](DWORD dwErrorCode, DWORD dwNumberOfBytesTransferred, LPOVERLAPPED pOverlapped) {
+                    const auto status = static_cast<OverlappedReadStatus*>(pOverlapped);
+                    status->pending = false;
+                    if (dwErrorCode == 0)
+                    {
+                        (*status->raw_cb)(status->buf, dwNumberOfBytesTransferred);
+                    }
+                    else
+                    {
+                        if (dwErrorCode != ERROR_BROKEN_PIPE)
+                        {
+                            Debug::print(
+                                fmt::format("{}: Reading from stdout failed: {:x}\n", status->debug_id, dwErrorCode));
+                        }
+
+                        close_handle_mark_invalid(*status->target);
+                    }
+                };
+
             static constexpr DWORD buffer_size = 1024 * 32;
             // the alignment is forced here for callers that are expecting the buffer to contain UTF-16
             // on Windows
             alignas(wchar_t) char buf[buffer_size];
+            OverlappedReadStatus stdout_read{};
+            stdout_read.target = &stdout_pipe.read_pipe;
+            stdout_read.buf = buf;
+            stdout_read.raw_cb = &raw_cb;
+            stdout_read.debug_id = debug_id;
+            stdout_read.pending = false;
             while (stdout_pipe.read_pipe != INVALID_HANDLE_VALUE)
             {
-                switch (WaitForSingleObjectEx(stdout_pipe.read_pipe, INFINITE, TRUE))
+                if (!stdout_read.pending)
                 {
-                    case WAIT_OBJECT_0:
-                        if (ReadFile(stdout_pipe.read_pipe, static_cast<void*>(buf), buffer_size, &bytes_read, nullptr))
+                    stdout_read.pending = true;
+                    if (!ReadFileEx(stdout_pipe.read_pipe,
+                                    static_cast<void*>(buf),
+                                    buffer_size,
+                                    &stdout_read,
+                                    stdout_completion_routine))
+                    {
+                        stdout_read.pending = false;
+                        DWORD last_error = GetLastError();
+                        if (last_error != ERROR_BROKEN_PIPE)
                         {
-                            raw_cb(buf, bytes_read);
-                        }
-                        else
-                        {
-                            DWORD last_error = GetLastError();
-                            if (last_error != ERROR_BROKEN_PIPE)
-                            {
-                                Debug::print(fmt::format("{}: Writing to stdout failed: {:x}\n", debug_id, last_error));
-                            }
-
-                            close_handle_mark_invalid(stdout_pipe.read_pipe);
+                            Debug::print(fmt::format("{}: Reading from stdout failed: {:x}\n", debug_id, last_error));
                         }
 
+                        close_handle_mark_invalid(stdout_pipe.read_pipe);
                         break;
-                    case WAIT_IO_COMPLETION:
-                        // stdin might have completed, that's OK
-                        break;
-                    case WAIT_FAILED:
-                        vcpkg::Checks::unreachable(
-                            VCPKG_LINE_INFO,
-                            fmt::format("{}: Waiting for stdout failed: {:x}", debug_id, GetLastError()));
-                        break;
-                    default: vcpkg::Checks::unreachable(VCPKG_LINE_INFO); break;
+                    }
                 }
+
+                SleepEx(INFINITE, TRUE);
             }
 
             auto child_exit_code = proc_info.wait();
@@ -1558,7 +1657,20 @@ namespace vcpkg
 
         if (const auto env = settings.environment.get())
         {
-            real_command_line_builder.raw_arg(env->get());
+            if (env->remove_entries().empty())
+            {
+                real_command_line_builder.raw_arg(env->get());
+            }
+            else
+            {
+                real_command_line_builder.raw_arg("env");
+                for (const auto& remove_var : env->remove_entries())
+                {
+                    real_command_line_builder.raw_arg("-u");
+                    real_command_line_builder.string_arg(remove_var);
+                }
+                real_command_line_builder.raw_arg(env->get());
+            }
         }
 
         real_command_line_builder.raw_arg(cmd.command_line());
@@ -1697,7 +1809,7 @@ namespace
         startup_info_ex.StartupInfo.hStdInput = process_info.stdin_pipe.read_pipe;
 
         // Create a pipe for the child process's STDOUT/STDERR.
-        if (!process_info.stdout_pipe.create(context))
+        if (!process_info.stdout_pipe.create(context, debug_id))
         {
             return nullopt;
         }
@@ -1777,8 +1889,23 @@ namespace
 
         if (auto env_unpacked = settings.environment.get())
         {
-            actual_cmd_line.append(env_unpacked->get());
-            actual_cmd_line.push_back(' ');
+            if (env_unpacked->remove_entries().empty())
+            {
+                actual_cmd_line.append(env_unpacked->get());
+                actual_cmd_line.push_back(' ');
+            }
+            else
+            {
+                actual_cmd_line.append("env");
+                for (const auto& remove_var : env_unpacked->remove_entries())
+                {
+                    actual_cmd_line.append(" -u ");
+                    append_shell_escaped(actual_cmd_line, remove_var);
+                }
+                actual_cmd_line.push_back(' ');
+                actual_cmd_line.append(env_unpacked->get());
+                actual_cmd_line.push_back(' ');
+            }
         }
 
         const auto unwrapped_to_execute = cmd.command_line();

@@ -1,6 +1,7 @@
 #include <vcpkg/base/files.h>
 #include <vcpkg/base/fmt.h>
 #include <vcpkg/base/git.h>
+#include <vcpkg/base/hash.h>
 #include <vcpkg/base/messages.h>
 #include <vcpkg/base/parse.h>
 #include <vcpkg/base/strings.h>
@@ -242,7 +243,8 @@ namespace vcpkg
         launch_settings.encoding = Encoding::Utf8WithNulls;
         Optional<std::vector<GitLSTreeEntry>> result;
 
-        StringView args[] = {StringLiteral{"ls-tree"}, treeish, StringLiteral{"--full-tree"}, StringLiteral{"-z"}};
+        StringView args[] = {
+            StringLiteral{"ls-tree"}, StringLiteral{"--full-tree"}, StringLiteral{"-z"}, StringLiteral{"--"}, treeish};
         auto cmd = make_git_command(git_exe, locator, args);
         auto maybe_ls_tree_result = run_cmd_trim(context, cmd, launch_settings);
         if (auto ls_tree_output = maybe_ls_tree_result.get())
@@ -283,23 +285,26 @@ namespace vcpkg
             return false;
         }
 
-        StringView read_tree_args[] = {StringLiteral{"read-tree"}, treeish};
+        // Disable sparse-checkout so read-tree --reset -u always materializes the full tree even if the
+        // repository has core.sparseCheckout enabled, without needing --no-sparse-checkout (Git 2.34+).
+        StringView read_tree_args[] = {StringLiteral{"--work-tree"},
+                                       git_tree_temp,
+                                       StringLiteral{"-c"},
+                                       StringLiteral{"core.sparseCheckout=false"},
+                                       StringLiteral{"read-tree"},
+                                       StringLiteral{"--reset"},
+                                       StringLiteral{"-u"},
+                                       StringLiteral{"--"},
+                                       treeish};
         auto read_tree_cmd = make_git_command(git_exe, locator, read_tree_args);
-        if (run_cmd_git_with_index(context, read_tree_cmd, git_tree_index).has_value())
+        bool succeeded = run_cmd_git_with_index(context, read_tree_cmd, git_tree_index).has_value();
+        fs.remove(git_tree_index, IgnoreErrors{});
+        if (succeeded)
         {
-            // No --ignore-skip-worktree-bits because that was added in recent-ish git versions
-            auto prefix_arg = fmt::format("--prefix={}/", git_tree_temp);
-            StringView checkout_index_args[] = {StringLiteral{"--work-tree"},
-                                                git_tree_temp,
-                                                StringLiteral{"checkout-index"},
-                                                StringLiteral{"-af"},
-                                                prefix_arg};
-            auto checkout_index_cmd = make_git_command(git_exe, locator, checkout_index_args);
-            bool succeeded = run_cmd_git_with_index(context, checkout_index_cmd, git_tree_index).has_value();
-            fs.remove(git_tree_index, IgnoreErrors{});
-            return succeeded && fs.rename_or_delete(context, git_tree_temp, destination).has_value();
+            return fs.rename_or_delete(context, git_tree_temp, destination).has_value();
         }
 
+        fs.remove_all(git_tree_temp, IgnoreErrors{});
         if (is_shallow_clone(null_diagnostic_context, git_exe, locator).value_or(false))
         {
             context.report(DiagnosticLine{DiagKind::Note, locator.path, msg::format(msgShallowRepositoryDetected)});
@@ -311,7 +316,7 @@ namespace vcpkg
     Optional<std::string> git_merge_base(
         DiagnosticContext& context, const Path& git_exe, GitRepoLocator locator, StringView commit1, StringView commit2)
     {
-        StringView args[] = {StringLiteral{"merge-base"}, commit1, commit2};
+        StringView args[] = {StringLiteral{"merge-base"}, StringLiteral{"--"}, commit1, commit2};
         auto cmd = make_git_command(git_exe, locator, args);
         auto maybe_merge_base_output = run_cmd_trim(context, cmd);
         if (auto output = maybe_merge_base_output.get())
@@ -552,7 +557,7 @@ namespace vcpkg
     {
         // Resolve any commit-ish (for example, annotated tags) to a commit object.
         const auto commitish = fmt::format("{}^{{commit}}", git_commit_id);
-        StringView args[] = {StringLiteral{"cat-file"}, StringLiteral{"-e"}, commitish};
+        StringView args[] = {StringLiteral{"cat-file"}, StringLiteral{"-e"}, StringLiteral{"--"}, commitish};
         auto cmd =
             make_git_command(git_exe, GitRepoLocator{GitRepoLocatorKind::CurrentDirectory, builtin_ports_dir}, args);
         auto maybe_output = cmd_execute_and_capture_output(context, cmd);
@@ -568,5 +573,66 @@ namespace vcpkg
         }
 
         return false;
+    }
+
+    bool is_local_git_repository(StringView repo) noexcept
+    {
+        if (Strings::search(repo, "://") != repo.end())
+        {
+            return false;
+        }
+
+        // SCP-like syntax ([user@]host:path) has ':' before any path separator,
+        // except for Windows drive prefixes (e.g. C:\..., C:/..., C:...).
+        for (size_t i = 0; i < repo.size(); ++i)
+        {
+            const char ch = repo[i];
+            if (ch == '/'
+#if defined(_WIN32)
+                || ch == '\\'
+#endif
+            )
+            {
+                return true;
+            }
+
+            if (ch == ':')
+            {
+#if defined(_WIN32)
+                if (i == 1 && ParserBase::is_icase_alpha(repo[0]))
+                {
+                    return true;
+                }
+#endif
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    RemoteRegistryTrackingRef RemoteRegistryTrackingRef::from_repo_and_reference(const ReadOnlyFilesystem& fs,
+                                                                                 StringView repo,
+                                                                                 StringView reference)
+    {
+        Path resolved_repo;
+        StringView repo_key = repo;
+        if (is_local_git_repository(repo))
+        {
+            Path repo_path(repo);
+            if (repo_path.is_relative())
+            {
+                std::error_code ec;
+                auto abs_path = fs.absolute(repo_path, ec);
+                if (!ec)
+                {
+                    resolved_repo = std::move(abs_path);
+                    repo_key = resolved_repo;
+                }
+            }
+        }
+
+        return RemoteRegistryTrackingRef{
+            fmt::format("refs/vcpkg/{}", Hash::get_string_sha256(fmt::format("{}{}{}", repo_key, '\0', reference)))};
     }
 }
