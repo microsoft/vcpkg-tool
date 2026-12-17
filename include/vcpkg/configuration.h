@@ -47,8 +47,8 @@ namespace vcpkg
         //   existing `baseline` for non-git registries).
         // - Returns true, `out` disengaged: succeeded, and this registry has no baseline (e.g. a
         //   non-git registry with no configured `baseline`).
-        // - Returns false (`out` left unmodified, whether engaged or disengaged): failed to resolve
-        //   the baseline and reported diagnostics to `context`.
+        // - Returns false, `out` disengaged: failed to resolve the baseline and reported diagnostics
+        //   to `context`.
         bool get_latest_baseline(DiagnosticContext& context, const VcpkgPaths& paths, Optional<std::string>& out) const;
         StringView pretty_location() const;
     };

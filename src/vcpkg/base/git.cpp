@@ -439,8 +439,10 @@ namespace vcpkg
         for (size_t i = 0; i < remaining.size(); ++i)
         {
             Path extracted = batch_dir / std::to_string(i);
-            if (!fs.exists(extracted, IgnoreErrors{}))
+            // Git does not materialize empty subtrees in the work tree.
+            if (!fs.create_directories(context, extracted).has_value())
             {
+                succeeded = false;
                 continue;
             }
 
