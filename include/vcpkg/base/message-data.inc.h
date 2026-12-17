@@ -1492,8 +1492,18 @@ DECLARE_MESSAGE(
     GitRegistryMustHaveBaseline,
     (msg::url, msg::commit_sha),
     "",
-    "The git registry \"{url}\" must have a \"baseline\" field that is a valid git commit SHA (40 hexadecimal "
+    "The git registry \"{url}\" must have a \"baseline\" field that is a valid git commit SHA (40 or 64 hexadecimal "
     "characters).\nTo use the current latest versions, set baseline to that repo's HEAD, \"{commit_sha}\".")
+DECLARE_MESSAGE(GitRegistryMaybeSha256RequiresNewerGit,
+                (msg::path, msg::version),
+                "",
+                "if this registry uses SHA-256 objects, it requires git 2.29 or later. The git at {path} is version "
+                "{version}.")
+DECLARE_MESSAGE(GitRegistrySha256RequiresNewerGit,
+                (msg::url, msg::path, msg::version),
+                "",
+                "The git registry \"{url}\" uses SHA-256 objects, which require git 2.29 or later. The git at {path} "
+                "is version {version}.")
 DECLARE_MESSAGE(GitUnexpectedCommandOutputCmd,
                 (msg::command_line),
                 "",
@@ -1984,7 +1994,7 @@ DECLARE_MESSAGE(
     InvalidBuiltInBaseline,
     (msg::value),
     "{value} is a git commit sha",
-    "the top-level builtin-baseline ({value}) was not a valid commit sha: expected 40 hexadecimal characters.")
+    "the top-level builtin-baseline ({value}) was not a valid commit sha: expected 40 or 64 hexadecimal characters.")
 DECLARE_MESSAGE(InvalidBundleDefinition, (), "", "Invalid bundle definition.")
 DECLARE_MESSAGE(InvalidCharacterInFeatureList,
                 (),
@@ -2025,7 +2035,7 @@ DECLARE_MESSAGE(InvalidFormatString,
 DECLARE_MESSAGE(InvalidGitObjectSha,
                 (msg::sha),
                 "",
-                "invalid git object SHA: {sha}. Expected a 40-character lowercase hexadecimal string.")
+                "invalid git object SHA: {sha}. Expected a 40- or 64-character lowercase hexadecimal string.")
 DECLARE_MESSAGE(InvalidHexDigit, (), "", "Invalid hex digit in unicode escape")
 DECLARE_MESSAGE(InvalidIntegerConst, (msg::count), "", "Invalid integer constant: {count}")
 DECLARE_MESSAGE(InvalidLibraryMissingLinkerMembers, (), "", "Library was invalid: could not find a linker member.")

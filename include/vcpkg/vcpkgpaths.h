@@ -119,10 +119,16 @@ namespace vcpkg
         // or nullptr if not yet fetched in this process.
         const ExpectedL<std::string>* git_find_fetched_remote_registry_commit(StringView uri,
                                                                               StringView reference) const;
+        enum class GitRegistryFetchKind
+        {
+            Reference,
+            Baseline
+        };
         // Runs `git fetch {uri} +{reference}:{tracking_ref}`, records a local tracking ref and caches the result
         // for this VcpkgPaths instance, and returns the hash of that ref.
-        // Use {reference} of "HEAD" for the default branch.
-        const ExpectedL<std::string>& git_fetch_from_remote_registry(StringView uri, StringView reference) const;
+        // Use "HEAD" for the default branch, or Baseline when {reference} is a validated baseline object ID.
+        const ExpectedL<std::string>& git_fetch_from_remote_registry(
+            StringView uri, StringView reference, GitRegistryFetchKind kind = GitRegistryFetchKind::Reference) const;
         // Looks up the last fetched commit hash for `{uri}` and `{reference}` via its local tracking ref
         // in the remote-registry git cache without touching the network.
         Optional<std::string> git_find_remote_registry_cached_commit(StringView uri, StringView reference) const;
@@ -136,7 +142,8 @@ namespace vcpkg
         ExpectedL<std::string> git_find_object_id_for_remote_registry_path(StringView hash,
                                                                            const Path& relative_path_to_file) const;
         ExpectedL<Unit> git_read_tree(const Path& destination, StringView tree, const Path& dot_git_dir) const;
-        ExpectedL<Path> git_extract_tree_from_remote_registry(StringView tree) const;
+        // Port trees include the port name in their path; the versions database tree has no port name.
+        ExpectedL<Path> git_extract_tree_from_remote_registry(StringView tree, StringView port_name = {}) const;
 
         const ManifestAndPath* get_manifest() const;
         bool manifest_mode_enabled() const;

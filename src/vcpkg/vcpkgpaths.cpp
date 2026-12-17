@@ -482,8 +482,11 @@ namespace vcpkg
             , m_global_config(bundle.read_only ? get_user_configuration_home().value_or_exit(VCPKG_LINE_INFO) /
                                                      "vcpkg-configuration.json"
                                                : root / "vcpkg-configuration.json")
-            , m_registries_work_tree_dir(m_registries_cache / "git")
-            , m_registries_dot_git_dir(m_registries_cache / "git" / ".git")
+            // The legacy "git" cache was initialized without --object-format, so it may be SHA-256.
+            , m_registries_work_tree_dir(m_registries_cache / "git-sha1")
+            , m_registries_dot_git_dir(m_registries_work_tree_dir / ".git")
+            , m_registries_sha256_work_tree_dir(m_registries_cache / "git-sha256")
+            , m_registries_sha256_dot_git_dir(m_registries_cache / "git-sha256" / ".git")
             , m_registries_git_trees(m_registries_cache / "git-trees")
             , downloads(compute_downloads_root(fs, args, root, bundle.read_only))
             , tools(downloads / "tools")
@@ -532,6 +535,8 @@ namespace vcpkg
         const Path m_global_config;
         const Path m_registries_work_tree_dir;
         const Path m_registries_dot_git_dir;
+        const Path m_registries_sha256_work_tree_dir;
+        const Path m_registries_sha256_dot_git_dir;
         const Path m_registries_git_trees;
         const Path downloads;
         const Path tools;
@@ -722,6 +727,129 @@ namespace vcpkg
         return ret;
     }
 
+    enum class RegistriesObjectFormat
+    {
+        Sha1,
+        Sha256
+    };
+
+    static RegistriesObjectFormat registries_object_format_from_sha(StringView sha)
+    {
+        return sha.size() == 64 ? RegistriesObjectFormat::Sha256 : RegistriesObjectFormat::Sha1;
+    }
+
+    static StringView git_tree_port_name_path_component(StringView port_name)
+    {
+        // Leave room for the Git tree hash and port files under Windows' MAX_PATH, including in LOCALAPPDATA.
+        return port_name.substr(0, 32);
+    }
+
+    static StringView registries_object_format_name(RegistriesObjectFormat format)
+    {
+        switch (format)
+        {
+            case RegistriesObjectFormat::Sha1: return "sha1";
+            case RegistriesObjectFormat::Sha256: return "sha256";
+            default: Checks::unreachable(VCPKG_LINE_INFO);
+        }
+    }
+
+    static Command git_registries_cache_init_cmd(const Path& git_tool_path,
+                                                 const Path& dot_git_dir,
+                                                 const Path& work_tree,
+                                                 RegistriesObjectFormat object_format,
+                                                 bool supports_object_format_option)
+    {
+        auto cmd = git_cmd_builder(git_tool_path, dot_git_dir, work_tree).string_arg("init");
+        if (supports_object_format_option)
+        {
+            cmd.string_arg(fmt::format("--object-format={}", registries_object_format_name(object_format)));
+        }
+
+        return cmd;
+    }
+
+    // The tool cache reports version "0" when VCPKG_FORCE_SYSTEM_BINARIES is set; ask git directly in that case.
+    static Optional<std::array<int, 3>> get_git_version(DiagnosticContext& context,
+                                                        const ToolCache& tool_cache,
+                                                        const Filesystem& fs,
+                                                        const Path& git_tool_path)
+    {
+        if (const auto* cached_version = tool_cache.get_tool_version(context, fs, Tools::GIT))
+        {
+            if (*cached_version != "0")
+            {
+                if (auto parsed_cached_version = parse_tool_version_string(*cached_version))
+                {
+                    return parsed_cached_version;
+                }
+            }
+        }
+
+        auto version_cmd = Command{git_tool_path}.string_arg("--version");
+        auto maybe_version_output = cmd_execute_and_capture_output(context, version_cmd);
+        auto version_output = check_zero_exit_code(context, version_cmd, maybe_version_output);
+        if (!version_output)
+        {
+            return nullopt;
+        }
+
+        auto parsed_version = parse_tool_version_string(*version_output);
+        if (!parsed_version)
+        {
+            context.report_error_with_log(
+                *version_output, msgGitUnexpectedCommandOutputCmd, msg::command_line = version_cmd.command_line());
+        }
+
+        return parsed_version;
+    }
+
+    // git 2.29 is the first version where SHA-256 repositories and `git init --object-format` are available.
+    static bool git_supports_sha256(const std::array<int, 3>& version)
+    {
+        return version[0] > 2 || (version[0] == 2 && version[1] >= 29);
+    }
+
+    static bool initialize_registries_cache(DiagnosticContext& context,
+                                            const ToolCache& tool_cache,
+                                            const Filesystem& fs,
+                                            const Path& git_tool_path,
+                                            const Path& dot_git_dir,
+                                            const Path& work_tree,
+                                            RegistriesObjectFormat object_format,
+                                            StringView repo)
+    {
+        if (fs.exists(dot_git_dir, IgnoreErrors{}))
+        {
+            return true;
+        }
+
+        const auto maybe_version = get_git_version(context, tool_cache, fs, git_tool_path);
+        const auto* version = maybe_version.get();
+        if (!version)
+        {
+            return false;
+        }
+
+        const bool supports_object_format_option = git_supports_sha256(*version);
+        if (object_format == RegistriesObjectFormat::Sha256 && !supports_object_format_option)
+        {
+            // A plain `git init` would create a SHA-1 repository in the SHA-256 cache directory, which would then be
+            // reused (and fail) even after git is upgraded.
+            context.report_error(msg::format(msgGitRegistrySha256RequiresNewerGit,
+                                             msg::url = repo,
+                                             msg::path = git_tool_path,
+                                             msg::version = fmt::join(*version, ".")));
+            return false;
+        }
+
+        auto init_cmd = git_registries_cache_init_cmd(
+            git_tool_path, dot_git_dir, work_tree, object_format, supports_object_format_option);
+        RedirectedProcessLaunchSettings launch_settings;
+        auto maybe_init_output = cmd_execute_and_capture_output(context, init_cmd, launch_settings);
+        return check_zero_exit_code(context, init_cmd, maybe_init_output, launch_settings.echo_in_debug);
+    }
+
     Optional<std::string> VcpkgPaths::get_scripts_version(DiagnosticContext& context) const
     {
         if (auto git_tool_path = get_tool_path(context, Tools::GIT))
@@ -847,13 +975,9 @@ namespace vcpkg
                                                   StringView git_tree,
                                                   const Path& dot_git_dir) const
     {
-        /* Check out a git tree into the versioned port recipes folder
-         *
-         * Since we are checking a git tree object, all files will be checked out to the root of `work-tree`.
-         * Because of that, it makes sense to use the git hash as the name for the directory.
-         */
+        // All files are checked out to the root of the work tree, so the port name and hash identify its directory.
         const Filesystem& fs = get_filesystem();
-        auto destination = this->versions_output() / port_name / git_tree;
+        auto destination = this->versions_output() / git_tree_port_name_path_component(port_name) / git_tree;
         if (fs.exists(destination, IgnoreErrors{}))
         {
             return destination;
@@ -929,6 +1053,7 @@ namespace vcpkg
     static ExpectedL<std::string> git_fetch_remote_registry_ref(const VcpkgPaths& paths,
                                                                 const Path& dot_git_dir,
                                                                 const Path& work_tree,
+                                                                RegistriesObjectFormat object_format,
                                                                 StringView repo,
                                                                 StringView reference,
                                                                 StringView tracking_ref_name)
@@ -956,10 +1081,8 @@ namespace vcpkg
             return LocalizedString::from_raw(bdc.to_string());
         }
 
-        auto init_cmd = base_cmd;
-        init_cmd.string_arg("init");
-        auto maybe_init_output = cmd_execute_and_capture_output(bdc, init_cmd);
-        if (!check_zero_exit_code(bdc, init_cmd, maybe_init_output))
+        if (!initialize_registries_cache(
+                bdc, paths.get_tool_cache(), fs, *git_tool_path, dot_git_dir, work_tree, object_format, repo))
         {
             return LocalizedString::from_raw(bdc.to_string());
         }
@@ -981,7 +1104,7 @@ namespace vcpkg
         // Note: On Git 2.41+, `git fetch --porcelain` could return the fetched commit SHA directly
         // without this follow-up `git rev-parse`, but vcpkg supports Git >= 2.7.4.
         auto git_rev_parse_cmd = base_cmd;
-        git_rev_parse_cmd.string_arg("rev-parse").string_arg(tracking_ref_name);
+        git_rev_parse_cmd.string_arg("rev-parse").string_arg(fmt::format("{}^{{commit}}", tracking_ref_name));
         auto maybe_rev_parse_output = cmd_execute_and_capture_output(bdc, git_rev_parse_cmd);
         if (auto* rev_parse_output = check_zero_exit_code(bdc, git_rev_parse_cmd, maybe_rev_parse_output))
         {
@@ -1000,24 +1123,91 @@ namespace vcpkg
     }
 
     const ExpectedL<std::string>& VcpkgPaths::git_fetch_from_remote_registry(StringView repo,
-                                                                             StringView reference) const
+                                                                             StringView reference,
+                                                                             GitRegistryFetchKind kind) const
     {
         const auto tracking_ref = RemoteRegistryTrackingRef::from_repo_and_reference(get_filesystem(), repo, reference);
-        auto result = git_fetch_remote_registry_ref(*this,
-                                                    m_pimpl->m_registries_dot_git_dir,
-                                                    m_pimpl->m_registries_work_tree_dir,
-                                                    repo,
-                                                    reference,
-                                                    tracking_ref.ref_name);
-        return m_pimpl->m_remote_registry_fetches.insert_or_assign(tracking_ref, std::move(result)).first->second;
+        const auto record = [&](ExpectedL<std::string>&& result) -> const ExpectedL<std::string>& {
+            return m_pimpl->m_remote_registry_fetches.insert_or_assign(tracking_ref, std::move(result)).first->second;
+        };
+        RegistriesObjectFormat object_format;
+        if (kind == GitRegistryFetchKind::Baseline)
+        {
+            object_format = registries_object_format_from_sha(reference);
+        }
+        else if (const auto cached = git_find_remote_registry_cached_commit(repo, reference);
+                 const auto* commit = cached.get())
+        {
+            object_format = registries_object_format_from_sha(*commit);
+        }
+        else
+        {
+            SinkBufferedDiagnosticContext bdc{stderr_sink};
+            const auto& fs = get_filesystem();
+            const auto* git_tool_path = get_tool_path(bdc, Tools::GIT);
+            if (!git_tool_path)
+            {
+                return record(LocalizedString::from_raw(bdc.to_string()));
+            }
+
+            // A configured reference that looks like an object ID can still be a branch or tag name.
+            auto ls_remote = Command{*git_tool_path};
+            ls_remote.string_arg("ls-remote").string_arg("--").string_arg(repo);
+            auto maybe_ls_remote_output = cmd_execute_and_capture_output(bdc, ls_remote);
+            auto ls_remote_output = check_zero_exit_code(bdc, ls_remote, maybe_ls_remote_output);
+            if (!ls_remote_output)
+            {
+                // ls-remote also fails for ordinary reasons (wrong URL, credentials, network), so this is only a hint.
+                const auto maybe_version =
+                    get_git_version(null_diagnostic_context, *m_pimpl->m_tool_cache, fs, *git_tool_path);
+                if (const auto* version = maybe_version.get())
+                {
+                    if (!git_supports_sha256(*version))
+                    {
+                        bdc.report(DiagnosticLine{DiagKind::Note,
+                                                  msg::format(msgGitRegistryMaybeSha256RequiresNewerGit,
+                                                              msg::path = *git_tool_path,
+                                                              msg::version = fmt::join(*version, "."))});
+                    }
+                }
+
+                return record(LocalizedString::from_raw(bdc.to_string()));
+            }
+
+            const auto maybe_remote_sha = git_ls_remote_first_object_id(*ls_remote_output);
+            if (const auto* remote_sha = maybe_remote_sha.get())
+            {
+                object_format = registries_object_format_from_sha(*remote_sha);
+            }
+            else if (is_git_sha(reference))
+            {
+                // A server can allow fetching by object ID without advertising any refs.
+                object_format = registries_object_format_from_sha(reference);
+            }
+            else
+            {
+                bdc.report_error_with_log(
+                    *ls_remote_output, msgGitUnexpectedCommandOutputCmd, msg::command_line = ls_remote.command_line());
+                return record(LocalizedString::from_raw(bdc.to_string()));
+            }
+        }
+
+        const auto& dot_git_dir = object_format == RegistriesObjectFormat::Sha256
+                                      ? m_pimpl->m_registries_sha256_dot_git_dir
+                                      : m_pimpl->m_registries_dot_git_dir;
+        const auto& work_tree = object_format == RegistriesObjectFormat::Sha256
+                                    ? m_pimpl->m_registries_sha256_work_tree_dir
+                                    : m_pimpl->m_registries_work_tree_dir;
+        return record(git_fetch_remote_registry_ref(
+            *this, dot_git_dir, work_tree, object_format, repo, reference, tracking_ref.ref_name));
     }
 
     Optional<std::string> VcpkgPaths::git_find_remote_registry_cached_commit(StringView repo,
                                                                              StringView reference) const
     {
         const auto& fs = get_filesystem();
-        const auto& dot_git_dir = m_pimpl->m_registries_dot_git_dir;
-        if (!fs.exists(dot_git_dir, IgnoreErrors{}))
+        if (!fs.exists(m_pimpl->m_registries_dot_git_dir, IgnoreErrors{}) &&
+            !fs.exists(m_pimpl->m_registries_sha256_dot_git_dir, IgnoreErrors{}))
         {
             return nullopt;
         }
@@ -1030,24 +1220,40 @@ namespace vcpkg
         }
 
         const auto tracking_ref = RemoteRegistryTrackingRef::from_repo_and_reference(fs, repo, reference);
-        const auto& work_tree = m_pimpl->m_registries_work_tree_dir;
-        auto cmd = git_cmd_builder(*git_tool_path, dot_git_dir, work_tree);
-        cmd.string_arg("rev-parse").string_arg("--verify").string_arg("--quiet").string_arg(tracking_ref.ref_name);
-
-        auto maybe_output = cmd_execute_and_capture_output(bdc, cmd);
-        if (auto* output = maybe_output.get())
-        {
-            if (output->exit_code == 0)
+        auto lookup = [&](const Path& dot_git_dir, const Path& work_tree) -> Optional<std::string> {
+            if (!fs.exists(dot_git_dir, IgnoreErrors{}))
             {
-                Strings::inplace_trim(output->output);
-                if (is_git_sha(output->output))
+                return nullopt;
+            }
+
+            auto cmd = git_cmd_builder(*git_tool_path, dot_git_dir, work_tree);
+            cmd.string_arg("rev-parse")
+                .string_arg("--verify")
+                .string_arg("--quiet")
+                .string_arg(fmt::format("{}^{{commit}}", tracking_ref.ref_name));
+            auto maybe_output = cmd_execute_and_capture_output(bdc, cmd);
+            if (auto* output = maybe_output.get())
+            {
+                if (output->exit_code == 0)
                 {
-                    return std::move(output->output);
+                    Strings::inplace_trim(output->output);
+                    if (is_git_sha(output->output))
+                    {
+                        return std::move(output->output);
+                    }
                 }
             }
+
+            return nullopt;
+        };
+
+        auto result = lookup(m_pimpl->m_registries_dot_git_dir, m_pimpl->m_registries_work_tree_dir);
+        if (result)
+        {
+            return result;
         }
 
-        return nullopt;
+        return lookup(m_pimpl->m_registries_sha256_dot_git_dir, m_pimpl->m_registries_sha256_work_tree_dir);
     }
 
     const Optional<std::vector<std::string>>& VcpkgPaths::git_list_remote_registry_cached_tree_files(
@@ -1055,43 +1261,53 @@ namespace vcpkg
     {
         const auto& fs = get_filesystem();
         const auto tracking_ref = RemoteRegistryTrackingRef::from_repo_and_reference(fs, repo, reference);
-        const auto treeish = fmt::format("{}:{}", tracking_ref.ref_name, relative_path.generic_u8string());
-        if (const auto* cached = Util::lookup_value(m_pimpl->m_remote_registry_cached_tree_files, treeish))
+        const auto cache_key = fmt::format("{}:{}", tracking_ref.ref_name, relative_path.generic_u8string());
+        if (const auto* cached = Util::lookup_value(m_pimpl->m_remote_registry_cached_tree_files, cache_key))
         {
             return *cached;
         }
 
         Optional<std::vector<std::string>> result;
-        const auto& dot_git_dir = m_pimpl->m_registries_dot_git_dir;
-        if (fs.exists(dot_git_dir, IgnoreErrors{}))
+        if (fs.exists(m_pimpl->m_registries_dot_git_dir, IgnoreErrors{}) ||
+            fs.exists(m_pimpl->m_registries_sha256_dot_git_dir, IgnoreErrors{}))
         {
             SinkBufferedDiagnosticContext bdc{stderr_sink};
             auto maybe_git_tool_path = get_tool_cache().get_installed_git(bdc, fs);
             if (const auto* git_tool_path = maybe_git_tool_path.get())
             {
-                const auto& work_tree = m_pimpl->m_registries_work_tree_dir;
-                auto cmd = git_cmd_builder(*git_tool_path, dot_git_dir, work_tree);
-                cmd.string_arg("ls-tree")
-                    .string_arg("-r")
-                    .string_arg("--name-only")
-                    .string_arg("-z")
-                    .string_arg("--")
-                    .string_arg(treeish);
-
-                RedirectedProcessLaunchSettings launch_settings;
-                launch_settings.encoding = Encoding::Utf8WithNulls;
-                auto maybe_output = cmd_execute_and_capture_output(bdc, cmd, launch_settings);
-                if (auto* output = maybe_output.get())
+                auto maybe_commit = git_find_remote_registry_cached_commit(repo, reference);
+                if (const auto* commit = maybe_commit.get())
                 {
-                    if (output->exit_code == 0)
+                    const auto object_format = registries_object_format_from_sha(*commit);
+                    const auto& dot_git_dir = object_format == RegistriesObjectFormat::Sha256
+                                                  ? m_pimpl->m_registries_sha256_dot_git_dir
+                                                  : m_pimpl->m_registries_dot_git_dir;
+                    const auto& work_tree = object_format == RegistriesObjectFormat::Sha256
+                                                ? m_pimpl->m_registries_sha256_work_tree_dir
+                                                : m_pimpl->m_registries_work_tree_dir;
+                    auto cmd = git_cmd_builder(*git_tool_path, dot_git_dir, work_tree);
+                    cmd.string_arg("ls-tree")
+                        .string_arg("-r")
+                        .string_arg("--name-only")
+                        .string_arg("-z")
+                        .string_arg("--")
+                        .string_arg(fmt::format("{}:{}", *commit, relative_path.generic_u8string()));
+
+                    RedirectedProcessLaunchSettings launch_settings;
+                    launch_settings.encoding = Encoding::Utf8WithNulls;
+                    auto maybe_output = cmd_execute_and_capture_output(bdc, cmd, launch_settings);
+                    if (auto* output = maybe_output.get())
                     {
-                        result = Strings::split(output->output, '\0');
+                        if (output->exit_code == 0)
+                        {
+                            result = Strings::split(output->output, '\0');
+                        }
                     }
                 }
             }
         }
 
-        return m_pimpl->m_remote_registry_cached_tree_files.emplace(treeish, std::move(result)).first->second;
+        return m_pimpl->m_remote_registry_cached_tree_files.emplace(cache_key, std::move(result)).first->second;
     }
 
     // returns an error if there was an unexpected error; returns nullopt if the file doesn't exist at the specified
@@ -1102,10 +1318,14 @@ namespace vcpkg
         auto revision = fmt::format("{}:{}", hash, relative_path.generic_u8string());
         if (const auto* git_tool_path = get_tool_path(bdc, Tools::GIT))
         {
-            auto cmd =
-                git_cmd_builder(*git_tool_path, m_pimpl->m_registries_dot_git_dir, m_pimpl->m_registries_work_tree_dir)
-                    .string_arg("show")
-                    .string_arg(revision);
+            const auto object_format = registries_object_format_from_sha(hash);
+            const auto& dot_git_dir = object_format == RegistriesObjectFormat::Sha256
+                                          ? m_pimpl->m_registries_sha256_dot_git_dir
+                                          : m_pimpl->m_registries_dot_git_dir;
+            const auto& work_tree = object_format == RegistriesObjectFormat::Sha256
+                                        ? m_pimpl->m_registries_sha256_work_tree_dir
+                                        : m_pimpl->m_registries_work_tree_dir;
+            auto cmd = git_cmd_builder(*git_tool_path, dot_git_dir, work_tree).string_arg("show").string_arg(revision);
             auto maybe_output = cmd_execute_and_capture_output(bdc, cmd);
             if (auto output = check_zero_exit_code(bdc, cmd, maybe_output))
             {
@@ -1122,10 +1342,15 @@ namespace vcpkg
         auto revision = fmt::format("{}:{}", hash, relative_path.generic_u8string());
         if (const auto* git_tool_path = get_tool_path(bdc, Tools::GIT))
         {
+            const auto object_format = registries_object_format_from_sha(hash);
+            const auto& dot_git_dir = object_format == RegistriesObjectFormat::Sha256
+                                          ? m_pimpl->m_registries_sha256_dot_git_dir
+                                          : m_pimpl->m_registries_dot_git_dir;
+            const auto& work_tree = object_format == RegistriesObjectFormat::Sha256
+                                        ? m_pimpl->m_registries_sha256_work_tree_dir
+                                        : m_pimpl->m_registries_work_tree_dir;
             auto cmd =
-                git_cmd_builder(*git_tool_path, m_pimpl->m_registries_dot_git_dir, m_pimpl->m_registries_work_tree_dir)
-                    .string_arg("rev-parse")
-                    .string_arg(revision);
+                git_cmd_builder(*git_tool_path, dot_git_dir, work_tree).string_arg("rev-parse").string_arg(revision);
             auto maybe_output = cmd_execute_and_capture_output(bdc, cmd);
             if (auto output = check_zero_exit_code(bdc, cmd, maybe_output))
             {
@@ -1156,15 +1381,24 @@ namespace vcpkg
         return LocalizedString::from_raw(std::move(bdc).to_string());
     }
 
-    ExpectedL<Path> VcpkgPaths::git_extract_tree_from_remote_registry(StringView tree) const
+    ExpectedL<Path> VcpkgPaths::git_extract_tree_from_remote_registry(StringView tree, StringView port_name) const
     {
         auto git_tree_final = m_pimpl->m_registries_git_trees / tree;
+        if (!port_name.empty())
+        {
+            git_tree_final = m_pimpl->m_registries_git_trees / git_tree_port_name_path_component(port_name) / tree;
+        }
+
         if (get_filesystem().exists(git_tree_final, IgnoreErrors{}))
         {
             return git_tree_final;
         }
 
-        auto maybe_extraction = git_read_tree(git_tree_final, tree, m_pimpl->m_registries_dot_git_dir);
+        const auto object_format = registries_object_format_from_sha(tree);
+        const auto& dot_git_dir = object_format == RegistriesObjectFormat::Sha256
+                                      ? m_pimpl->m_registries_sha256_dot_git_dir
+                                      : m_pimpl->m_registries_dot_git_dir;
+        auto maybe_extraction = git_read_tree(git_tree_final, tree, dot_git_dir);
         if (maybe_extraction)
         {
             return git_tree_final;

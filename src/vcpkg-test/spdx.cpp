@@ -412,6 +412,28 @@ TEST_CASE ("spdx purl includes vcs_url for a builtin git-tree", "[spdx]")
           "gitoid:tree:sha1:84a143e4caf6b70db57f28d04c41df4a85c480fa");
 }
 
+TEST_CASE ("spdx gitoid uses sha256 for SHA-256 git-trees", "[spdx]")
+{
+    PackagesDirAssigner packages_dir_assigner{"test_packages_root"};
+    PackageSpec spec{"zlib", Test::ARM_UWP};
+    SourceControlFileAndLocation scfl;
+    scfl.kind = PortSourceKind::Builtin;
+    scfl.git_tree = "f8625e43f9e04f24291f77cdbe4c71b3c2a3b0003f60419b3ed06a058d766c8b";
+    auto& scf = *(scfl.source_control_file = std::make_unique<SourceControlFile>());
+    auto& cpgh = *(scf.core_paragraph = std::make_unique<SourceParagraph>());
+    cpgh.name = "zlib";
+    cpgh.version = Version{"1.0", 0};
+
+    InstallPlanAction ipa(
+        spec, scfl, packages_dir_assigner, RequestType::USER_REQUESTED, UseHeadVersion::No, Editable::No, {}, {}, {});
+    auto& abi = *(ipa.abi_info = AbiInfo{}).get();
+    abi.package_abi = "ABIHASH";
+
+    const auto sbom = create_spdx_sbom(ipa, {}, {}, {}, {}, "now", "https://test-document-namespace", {});
+    CHECK(port_external_ref(sbom, "gitoid").value_or_exit(VCPKG_LINE_INFO) ==
+          "gitoid:tree:sha256:f8625e43f9e04f24291f77cdbe4c71b3c2a3b0003f60419b3ed06a058d766c8b");
+}
+
 TEST_CASE ("spdx purl includes repository_url and vcs_url for a non-default git registry", "[spdx]")
 {
     PackagesDirAssigner packages_dir_assigner{"test_packages_root"};

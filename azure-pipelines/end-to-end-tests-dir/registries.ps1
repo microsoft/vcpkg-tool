@@ -322,8 +322,8 @@ try
 
     Run-Vcpkg install @commonArgs '--feature-flags=registries,manifests' --dry-run
     Throw-IfFailed
-    Require-FileExists $env:X_VCPKG_REGISTRIES_CACHE/git-trees/$vcpkgInternalE2eTestPortGitTree
-    Require-FileExists $env:X_VCPKG_REGISTRIES_CACHE/git-trees/$vcpkgInternalE2eTestPort2GitTree
+    Require-FileExists $env:X_VCPKG_REGISTRIES_CACHE/git-trees/vcpkg-internal-e2e-test-port/$vcpkgInternalE2eTestPortGitTree
+    Require-FileExists $env:X_VCPKG_REGISTRIES_CACHE/git-trees/vcpkg-internal-e2e-test-port2/$vcpkgInternalE2eTestPort2GitTree
     # This is both the selected baseline as well as the current HEAD
     Require-FileExists $env:X_VCPKG_REGISTRIES_CACHE/git-trees/$gitMainRefVersionsObject
     Require-FileExists $env:X_VCPKG_REGISTRIES_CACHE/git-trees/$gitSecondaryRefVersionsObject
@@ -747,6 +747,112 @@ foreach ($entry in $expectedFiles.GetEnumerator()) {
     }
 }
 
+Write-Trace "test SHA-1 and SHA-256 Git registries with hash-like references sharing a fresh cache"
+Refresh-TestRoot
+New-Item -ItemType Directory -Path $env:X_VCPKG_REGISTRIES_CACHE | Out-Null
+$CurrentTest = 'create legacy registry cache with a SHA-256 default'
+$legacyCache = Join-Path $env:X_VCPKG_REGISTRIES_CACHE 'git'
+git @gitConfigOptions init --object-format=sha256 $legacyCache
+Throw-IfFailed
+
+$mixedRegistries = @()
+$mixedPortTrees = @{}
+$mixedBaselines = @{}
+$mixedPortNames = @{}
+foreach ($objectFormat in 'sha1', 'sha256') {
+    $registry = Join-Path $TestingRoot "registry-$objectFormat"
+    $portName = 'mixed-registry-' + ('a' * 32) + "-$objectFormat"
+    $mixedPortNames[$objectFormat] = $portName
+    # A branch name can look like an object ID of the other format.
+    $reference = if ($objectFormat -eq 'sha1') { 'a' * 64 } else { 'a' * 40 }
+    $CurrentTest = "create $objectFormat registry"
+    git @gitConfigOptions init "--object-format=$objectFormat" "--initial-branch=$reference" $registry
+    Throw-IfFailed
+
+    Push-Location $registry
+    try {
+        New-Item -ItemType Directory -Path "ports/$portName", 'versions/m-' -Force | Out-Null
+        @{ name = $portName; version = '1.0.0' } | ConvertTo-Json | Set-Content "ports/$portName/vcpkg.json"
+        'set(VCPKG_POLICY_EMPTY_PACKAGE enabled)' | Set-Content "ports/$portName/portfile.cmake"
+        git @gitConfigOptions add ports
+        Throw-IfFailed
+        git @gitConfigOptions commit -m 'Add port'
+        Throw-IfFailed
+        $portTree = git rev-parse "HEAD:ports/$portName"
+        Throw-IfFailed
+
+        @{ versions = @(@{ version = '1.0.0'; 'git-tree' = $portTree }) } |
+            ConvertTo-Json -Depth 5 | Set-Content "versions/m-/$portName.json"
+        @{ default = @{ $portName = @{ baseline = '1.0.0'; 'port-version' = 0 } } } |
+            ConvertTo-Json -Depth 5 | Set-Content 'versions/baseline.json'
+        git @gitConfigOptions add versions
+        Throw-IfFailed
+        git @gitConfigOptions commit -m 'Add versions database'
+        Throw-IfFailed
+        $baseline = git rev-parse HEAD
+        Throw-IfFailed
+    }
+    finally {
+        Pop-Location
+    }
+
+    $mixedRegistries += @{
+        kind = 'git'
+        repository = $registry
+        reference = $reference
+        baseline = $baseline
+        packages = @($portName)
+    }
+    $mixedPortTrees[$objectFormat] = $portTree
+    $mixedBaselines[$objectFormat] = $baseline
+}
+
+$mixedManifestDir = Join-Path $TestingRoot 'mixed-registry-manifest'
+New-Item -ItemType Directory -Path $mixedManifestDir | Out-Null
+@{ dependencies = @($mixedPortNames['sha1'], $mixedPortNames['sha256']) } |
+    ConvertTo-Json | Set-Content "$mixedManifestDir/vcpkg.json"
+@{ 'default-registry' = $null; registries = $mixedRegistries } |
+    ConvertTo-Json -Depth 5 | Set-Content "$mixedManifestDir/vcpkg-configuration.json"
+
+$savedGitDefaultHash = $env:GIT_DEFAULT_HASH
+try {
+    $env:GIT_DEFAULT_HASH = 'sha256'
+    Run-Vcpkg install @commonArgs "--x-manifest-root=$mixedManifestDir" --dry-run
+    Throw-IfFailed
+}
+finally {
+    $env:GIT_DEFAULT_HASH = $savedGitDefaultHash
+}
+
+foreach ($objectFormat in 'sha1', 'sha256') {
+    $CurrentTest = "verify $objectFormat registry cache"
+    $cacheGitDir = Join-Path $env:X_VCPKG_REGISTRIES_CACHE "git-$objectFormat/.git"
+    $actualObjectFormat = git "--git-dir=$cacheGitDir" rev-parse --show-object-format
+    Throw-IfFailed
+    if ($actualObjectFormat -ne $objectFormat) {
+        throw "Expected cache '$cacheGitDir' to use $objectFormat, got '$actualObjectFormat'"
+    }
+    $trackingRefs = @(git "--git-dir=$cacheGitDir" for-each-ref --format='%(objectname)' 'refs/vcpkg/')
+    Throw-IfFailed
+    if ($trackingRefs -notcontains $mixedBaselines[$objectFormat]) {
+        throw "Expected a tracking ref in '$cacheGitDir', got: $($trackingRefs -join ', ')"
+    }
+    $portPathComponent = $mixedPortNames[$objectFormat].Substring(0, 32)
+    Require-FileExists "$env:X_VCPKG_REGISTRIES_CACHE/git-trees/$portPathComponent/$($mixedPortTrees[$objectFormat])/portfile.cmake"
+    Require-FileNotExists "$env:X_VCPKG_REGISTRIES_CACHE/git-trees/$($mixedPortNames[$objectFormat])"
+}
+
+$CurrentTest = 'reuse mixed-format registry tracking refs offline'
+foreach ($objectFormat in 'sha1', 'sha256') {
+    Remove-Item -Recurse -Force (Join-Path $TestingRoot "registry-$objectFormat")
+}
+$out = Run-VcpkgAndCaptureOutput install @commonArgs "--x-manifest-root=$mixedManifestDir" --dry-run
+Throw-IfFailed
+foreach ($registry in $mixedRegistries) {
+    Throw-IfContains -Actual $out -Expected "Fetching registry information from $($registry.repository)"
+    Throw-IfContains -Actual $out -Expected "Fetching baseline information from $($registry.repository)"
+}
+
 # test that git registry fetches do not auto-follow tags into the shared registries cache
 Write-Trace "test git registry fetches do not import tags"
 Refresh-TestRoot
@@ -794,7 +900,8 @@ try
         throw "Expected baseline '$firstBaseline', got '$($configAfterFirst['default-registry']['baseline'])'"
     }
 
-    $cacheGitDir = Join-Path $env:X_VCPKG_REGISTRIES_CACHE 'git/.git'
+    $objectFormat = if ($firstBaseline.Length -eq 64) { 'sha256' } else { 'sha1' }
+    $cacheGitDir = Join-Path $env:X_VCPKG_REGISTRIES_CACHE "git-$objectFormat/.git"
     $importedTags = @(git "--git-dir=$cacheGitDir" tag)
     Throw-IfFailed
     if ($importedTags.Count -ne 0) {
@@ -807,7 +914,7 @@ try
     Throw-IfFailed
     git @gitConfigOptions commit --allow-empty -m 'second commit'
     Throw-IfFailed
-    git @gitConfigOptions -c tag.gpgSign=false tag rel/2025
+    git @gitConfigOptions -c tag.gpgSign=false tag -a -m 'release' rel/2025
     Throw-IfFailed
 
     $secondBaseline = (git rev-parse HEAD).Trim()
@@ -851,5 +958,3 @@ finally
 {
     Pop-Location
 }
-
-
