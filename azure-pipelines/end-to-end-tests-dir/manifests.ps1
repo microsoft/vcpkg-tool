@@ -109,6 +109,8 @@ Write-Trace "test manifest features: no-default-features, features = [no-default
 Run-Vcpkg install @noDefaultFeatureArgs --x-feature=no-default-features-3
 Throw-IfFailed
 Test-ManifestInfo -ManifestInfoPath $ManifestInfoPath -VcpkgDir $vcpkgDir -ManifestRoot $manifestDir
+$manifestInfo = Get-Content $ManifestInfoPath -Raw | ConvertFrom-Json
+Throw-IfNonEqual -Expected 'no-default-features-1,no-default-features-3' -Actual ($manifestInfo.features -join ',')
 
 
 $vcpkgJson = @{
@@ -274,3 +276,5 @@ Write-Trace "test manifest features: self-reference default features"
 Run-Vcpkg install @manifestDirArgs
 Throw-IfFailed
 Test-ManifestInfo -ManifestInfoPath $ManifestInfoPath -VcpkgDir $vcpkgDir -ManifestRoot $manifestDir
+$manifestInfo = Get-Content $ManifestInfoPath -Raw | ConvertFrom-Json
+Throw-IfNonEqual -Expected 'corelib,math,tests' -Actual ($manifestInfo.features -join ',')
