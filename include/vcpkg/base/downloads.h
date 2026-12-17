@@ -87,6 +87,9 @@ namespace vcpkg
                                const SanitizedUrl& sanitized_url,
                                const Path& file);
 
+    // Returns whether a failed download that got `response_code` back from `raw_url` is worth retrying.
+    bool is_transient_download_response(StringView raw_url, long response_code);
+
     // Replaces spaces with %20 for purposes of including in a URL.
     // This is typically used to filter a command line passed to `x-download` or similar which
     // might contain spaces that we, in turn, pass to curl.
