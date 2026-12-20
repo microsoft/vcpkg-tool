@@ -161,6 +161,7 @@ DECLARE_MESSAGE(AnOverlayPath, (), "", "an overlay path")
 DECLARE_MESSAGE(AnOverlayTripletsPath, (), "", "a triplet path")
 DECLARE_MESSAGE(AnOverride, (), "", "an override")
 DECLARE_MESSAGE(ANonNegativeInteger, (), "", "a nonnegative integer")
+DECLARE_MESSAGE(ANonNegativeNumber, (), "", "a nonnegative number")
 DECLARE_MESSAGE(AnSpdxLicenseExpression, (), "", "an SPDX license expression")
 DECLARE_MESSAGE(APackageName, (), "", "a package name")
 DECLARE_MESSAGE(APackagePattern, (), "", "a package pattern")
@@ -1279,6 +1280,7 @@ DECLARE_MESSAGE(ExpectedCharacterHere,
 DECLARE_MESSAGE(ExpectedDefaultFeaturesList, (), "", "expected ',' or end of text in default features list")
 DECLARE_MESSAGE(ExpectedDependenciesList, (), "", "expected ',' or end of text in dependencies list")
 DECLARE_MESSAGE(ExpectedDigitsAfterDecimal, (), "", "Expected digits after the decimal point")
+DECLARE_MESSAGE(ExpectedDigitsInExponent, (), "", "Expected digits in the exponent of a number")
 DECLARE_MESSAGE(ExpectedFailSkipOrPass, (), "", "expected 'fail', 'skip', or 'pass' here")
 DECLARE_MESSAGE(ExpectedFeatureBaselineState,
                 (),
@@ -1409,6 +1411,39 @@ DECLARE_MESSAGE(FeatureBaselineFormatted, (), "", "Succeeded in formatting the f
 DECLARE_MESSAGE(FeatureBaselineNoFeaturesForFail, (), "", "When using '= fail' no list of features is allowed.")
 DECLARE_MESSAGE(FeatureBaselineNoFeaturesForPass, (), "", "When using '= pass' no list of features is allowed.")
 DECLARE_MESSAGE(FeatureTestProblems, (), "", "There are some feature test problems!")
+DECLARE_MESSAGE(FileCacheArchiveDoesNotFit,
+                (msg::path),
+                "",
+                "Not storing {path} in the binary cache because it does not fit into the limits configured in "
+                "settings.json, even if all other archives were deleted.")
+DECLARE_MESSAGE(FileCacheLockFailed,
+                (msg::path),
+                "",
+                "Failed to take the lock {path}. The size of this binary cache will not be limited during this run.")
+DECLARE_MESSAGE(FileCacheSettingsInvalid,
+                (),
+                "",
+                "the binary cache settings are invalid; no archives will be deleted from this binary cache")
+DECLARE_MESSAGE(FileCacheSettingsNoLimit,
+                (),
+                "'max-size-in-gb', 'max-age-in-days' and 'keep-available-in-percentage' are JSON field names and "
+                "should not be localized",
+                "a delete policy is set, but no limit is configured. Set at least one of 'max-size-in-gb', "
+                "'max-age-in-days' or 'keep-available-in-percentage' to a value greater than 0. No files will be "
+                "deleted.")
+DECLARE_MESSAGE(FileCacheSettingsUnknownDeletePolicy,
+                (msg::value),
+                "{value} is the delete policy found in the settings file, for example 'Newest'. 'None', "
+                "'OldestAccessDate' and 'OldestModificationDate' are values and should not be localized",
+                "unknown delete policy \"{value}\"; expected one of: None, OldestAccessDate, OldestModificationDate")
+DECLARE_MESSAGE(FileCacheSettingsValueTooLarge,
+                (msg::value),
+                "{value} is the largest allowed number, for example 100",
+                "the value must not be larger than {value}")
+DECLARE_MESSAGE(FileCacheSyncDirectoryCreationFailed,
+                (msg::path, msg::error_msg),
+                "",
+                "Failed to create {path}: {error_msg}. The size of this binary cache will not be limited.")
 DECLARE_MESSAGE(FileIsNotExecutable, (), "", "this file does not appear to be executable")
 DECLARE_MESSAGE(FilesRelativeToTheBuildDirectoryHere, (), "", "the files are relative to the build directory here")
 DECLARE_MESSAGE(FilesRelativeToThePackageDirectoryHere,

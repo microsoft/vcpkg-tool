@@ -21,6 +21,7 @@
 
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #endif // !_WIN32
 
 #if defined(__linux__)
@@ -340,6 +341,47 @@ namespace
     }
 
 #if defined(_WIN32)
+    struct FileHandle
+    {
+        HANDLE h_file;
+        FileHandle() = delete;
+        FileHandle(const FileHandle&) = delete;
+        FileHandle& operator=(const FileHandle&) = delete;
+
+        FileHandle(const wchar_t* file_name,
+                   DWORD desired_access,
+                   DWORD share_mode,
+                   DWORD creation_disposition,
+                   DWORD flags_and_attributes,
+                   std::error_code& ec) noexcept
+            : h_file(::CreateFileW(
+                  file_name, desired_access, share_mode, nullptr, creation_disposition, flags_and_attributes, 0))
+        {
+            if (h_file == INVALID_HANDLE_VALUE)
+            {
+                const auto last_error = static_cast<int>(GetLastError());
+                ec.assign(last_error, std::system_category());
+            }
+            else
+            {
+                ec.clear();
+            }
+        }
+
+        // bug in MSVC considers h_file uninitialized:
+        // https://developercommunity.visualstudio.com/t/Spurious-warning-C6001-Using-uninitial/1299941
+        VCPKG_MSVC_WARNING(push)
+        VCPKG_MSVC_WARNING(disable : 6001)
+        ~FileHandle()
+        {
+            if (h_file != INVALID_HANDLE_VALUE)
+            {
+                Checks::check_exit(VCPKG_LINE_INFO, ::CloseHandle(h_file));
+            }
+        }
+        VCPKG_MSVC_WARNING(pop)
+    };
+
     struct RemoveAllErrorInfo
     {
         std::error_code ec;
@@ -1410,9 +1452,10 @@ namespace vcpkg
     ReadFilePointer::ReadFilePointer(const Path& file_path, std::error_code& ec) : FilePointer(file_path)
     {
 #if defined(_WIN32)
-        ec.assign(::_wfopen_s(&m_fs, to_stdfs_path(file_path).c_str(), L"rb"), std::generic_category());
+        m_fs = ::_wfsopen(to_stdfs_path(file_path).c_str(), L"rb", _SH_DENYNO);
 #else  // ^^^ _WIN32 / !_WIN32 vvv
         m_fs = ::fopen(file_path.c_str(), "rb");
+#endif // ^^^ !_WIN32
         if (m_fs)
         {
             ec.clear();
@@ -1421,7 +1464,6 @@ namespace vcpkg
         {
             ec.assign(errno, std::generic_category());
         }
-#endif // ^^^ !_WIN32
     }
 
     ReadFilePointer& ReadFilePointer::operator=(ReadFilePointer&& other) noexcept
@@ -1589,15 +1631,17 @@ namespace vcpkg
 
     WriteFilePointer::WriteFilePointer(WriteFilePointer&&) noexcept = default;
 
-    WriteFilePointer::WriteFilePointer(const Path& file_path, Append append, std::error_code& ec)
+    WriteFilePointer::WriteFilePointer(const Path& file_path, Append append, Overwrite overwrite, std::error_code& ec)
         : FilePointer(file_path)
     {
 #if defined(_WIN32)
-        m_fs = ::_wfsopen(to_stdfs_path(file_path).c_str(), append == Append::YES ? L"ab" : L"wb", _SH_DENYWR);
+        m_fs = ::_wfsopen(to_stdfs_path(file_path).c_str(),
+                          append == Append::YES ? L"ab" : (overwrite == Overwrite::YES ? L"wb" : L"wbx"),
+                          _SH_DENYWR);
         ec.assign(m_fs == nullptr ? errno : 0, std::generic_category());
         if (m_fs != nullptr) ::setvbuf(m_fs, NULL, _IONBF, 0);
 #else  // ^^^ _WIN32 / !_WIN32 vvv
-        m_fs = ::fopen(file_path.c_str(), append == Append::YES ? "ab" : "wb");
+        m_fs = ::fopen(file_path.c_str(), append == Append::YES ? "ab" : (overwrite == Overwrite::YES ? "wb" : "wbx"));
         if (m_fs)
         {
             ec.clear();
@@ -1621,6 +1665,8 @@ namespace vcpkg
     {
         return ::fwrite(buffer, element_size, element_count, m_fs);
     }
+
+    void WriteFilePointer::flush() const noexcept { ::fflush(m_fs); }
 
     int WriteFilePointer::put(int c) const noexcept { return ::fputc(c, m_fs); }
 
@@ -3421,7 +3467,7 @@ namespace vcpkg
                                  const std::vector<std::string>& lines,
                                  std::error_code& ec) const override
         {
-            vcpkg::WriteFilePointer output{file_path, Append::NO, ec};
+            vcpkg::WriteFilePointer output{file_path, Append::NO, Overwrite::YES, ec};
             if (!ec)
             {
                 for (const auto& line : lines)
@@ -4027,6 +4073,135 @@ namespace vcpkg
 #endif // ^^^ !_WIN32
         }
 
+#if defined(_WIN32)
+        // std::filesystem offers no access time API, so last_access_time() has to use FILETIME directly.
+        // FILETIME contains a 64-bit value representing the number of 100-nanosecond intervals since January 1, 1601
+        // (UTC). This is the same epoch and tick size as stdfs::file_time_type on Windows, which is used by
+        // file_time_now() and last_write_time(), so the values are converted via stdfs::file_time_type to keep them
+        // comparable.
+        static_assert(std::is_same_v<stdfs::file_time_type::period, std::ratio<1, 10'000'000>>,
+                      "FILETIME and stdfs::file_time_type must use the same tick size");
+
+        static int64_t filetime_to_int64(FILETIME filetime)
+        {
+            ULARGE_INTEGER large_integer;
+            large_integer.HighPart = filetime.dwHighDateTime;
+            large_integer.LowPart = filetime.dwLowDateTime;
+            const stdfs::file_time_type file_time{stdfs::file_time_type::duration {
+                static_cast<stdfs::file_time_type::rep>(large_integer.QuadPart)
+            }};
+            return file_time.time_since_epoch().count();
+        }
+
+        static FILETIME int64_to_filetime(int64_t value)
+        {
+            const stdfs::file_time_type file_time{stdfs::file_time_type::duration { value }};
+            ULARGE_INTEGER large_integer;
+            large_integer.QuadPart = static_cast<uint64_t>(file_time.time_since_epoch().count());
+            FILETIME filetime;
+            filetime.dwHighDateTime = large_integer.HighPart;
+            filetime.dwLowDateTime = large_integer.LowPart;
+            return filetime;
+        }
+#endif
+
+        virtual int64_t last_access_time(const Path& target, std::error_code& ec) const override
+        {
+#if defined(_WIN32)
+            auto wide_path = Strings::to_utf16(target.native());
+            FileHandle fh(wide_path.c_str(),
+                          FILE_READ_ATTRIBUTES,
+                          FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+                          OPEN_EXISTING,
+                          0,
+                          ec);
+            if (ec)
+            {
+                return {};
+            }
+            FILETIME last_access_time;
+            if (!GetFileTime(fh.h_file, nullptr, &last_access_time, nullptr))
+            {
+                ec.assign(GetLastError(), std::system_category());
+                return {};
+            }
+            return filetime_to_int64(last_access_time);
+#else // ^^^ _WIN32 // !_WIN32 vvv
+            struct stat s;
+            if (::lstat(target.c_str(), &s) == 0)
+            {
+                ec.clear();
+#ifdef __APPLE__
+                return int64_t{s.st_atimespec.tv_sec} * 1'000'000'000 + s.st_atimespec.tv_nsec;
+#else
+                return int64_t{s.st_atim.tv_sec} * 1'000'000'000 + s.st_atim.tv_nsec;
+#endif
+            }
+
+            ec.assign(errno, std::generic_category());
+            return {};
+#endif // ^^^ !_WIN32
+        }
+
+        virtual void last_access_time(const Path& target, int64_t new_time, std::error_code& ec) const override
+        {
+#if defined(_WIN32)
+            auto wide_path = Strings::to_utf16(target.native());
+            FileHandle fh(wide_path.c_str(),
+                          FILE_WRITE_ATTRIBUTES,
+                          FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+                          OPEN_EXISTING,
+                          0,
+                          ec);
+            if (ec)
+            {
+                return;
+            }
+            auto new_last_access_time = int64_to_filetime(new_time);
+            if (!SetFileTime(fh.h_file, nullptr, &new_last_access_time, nullptr))
+            {
+                ec.assign(GetLastError(), std::system_category());
+            }
+            return;
+#else  // ^^^ _WIN32 // !_WIN32 vvv
+            PosixFd fd(target.c_str(), O_WRONLY, ec);
+            if (ec)
+            {
+                return;
+            }
+            timespec times[2]; // last access and modification time
+            times[0].tv_nsec = new_time % 1'000'000'000;
+            times[0].tv_sec = new_time / 1'000'000'000;
+            times[1].tv_nsec = UTIME_OMIT;
+            if (futimens(fd.get(), times))
+            {
+                ec.assign(errno, std::system_category());
+            }
+#endif // ^^^ !_WIN32
+        }
+
+        virtual SpaceInfo space(const Path& target, std::error_code& ec) const override
+        {
+#if defined(_WIN32)
+            auto result = stdfs::space(to_stdfs_path(target), ec);
+            SpaceInfo info;
+            info.capacity = result.capacity;
+            info.free = result.free;
+            info.available = result.available;
+            return info;
+#else  // ^^^ _WIN32 // !_WIN32 vvv
+            struct statvfs buf;
+            if (statvfs(target.c_str(), &buf))
+            {
+                ec.assign(errno, std::system_category());
+                constexpr auto err = static_cast<std::uintmax_t>(-1);
+                return {err, err, err};
+            }
+            ec.clear();
+            return {buf.f_blocks * buf.f_frsize, buf.f_bfree * buf.f_frsize, buf.f_bavail * buf.f_frsize};
+#endif // ^^^ !_WIN32
+        }
+
         virtual bool last_write_time(DiagnosticContext& context, const Path& target, int64_t new_time) const override
         {
             std::error_code ec;
@@ -4212,7 +4387,8 @@ namespace vcpkg
                 }
 
                 auto err = errno;
-                if (err == EWOULDBLOCK)
+                // The Linux CIFS client reports a lock held by another client as EACCES instead of EWOULDBLOCK.
+                if (err == EWOULDBLOCK || err == EACCES)
                 {
                     return false;
                 }
@@ -4321,7 +4497,7 @@ namespace vcpkg
                                                 Append append,
                                                 std::error_code& ec) const override
         {
-            return WriteFilePointer{file_path, append, ec};
+            return WriteFilePointer{file_path, append, Overwrite::YES, ec};
         }
     };
 
@@ -4536,6 +4712,20 @@ namespace vcpkg
         {
             assign_not_supported(ec);
             return 0;
+        }
+
+        int64_t last_access_time(const Path&, std::error_code& ec) const override
+        {
+            assign_not_supported(ec);
+            return 0;
+        }
+
+        void last_access_time(const Path&, int64_t, std::error_code& ec) const override { assign_not_supported(ec); }
+
+        SpaceInfo space(const Path&, std::error_code& ec) const override
+        {
+            assign_not_supported(ec);
+            return {};
         }
 
         bool last_write_time(DiagnosticContext& context, const Path&, int64_t) const override

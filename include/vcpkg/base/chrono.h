@@ -10,6 +10,14 @@
 
 namespace vcpkg
 {
+    // Converts a duration into the units of the timestamps returned by Filesystem::file_time_now(),
+    // last_write_time() and last_access_time(); these are platform dependent (100ns on Windows, 1ns elsewhere).
+    int64_t to_file_time_duration(std::chrono::nanoseconds duration) noexcept;
+
+    // Convert between those timestamps and seconds since the Unix epoch, which are the same on all platforms.
+    int64_t file_time_to_unix_seconds(int64_t file_time) noexcept;
+    int64_t unix_seconds_to_file_time(int64_t seconds) noexcept;
+
     struct ElapsedTime
     {
         using clock = std::chrono::high_resolution_clock;

@@ -39,6 +39,7 @@ namespace vcpkg
     inline constexpr StringLiteral JsonIdDefaultFeatures = "default-features";
     inline constexpr StringLiteral JsonIdDefaultRegistry = "default-registry";
     inline constexpr StringLiteral JsonIdDefaultTriplet = "default-triplet";
+    inline constexpr StringLiteral JsonIdDeletePolicy = "delete-policy";
     inline constexpr StringLiteral JsonIdDemands = "demands";
     inline constexpr StringLiteral JsonIdDependencies = "dependencies";
     inline constexpr StringLiteral JsonIdDepth = "depth";
@@ -64,6 +65,7 @@ namespace vcpkg
     inline constexpr StringLiteral JsonIdIndirect = "indirect";
     inline constexpr StringLiteral JsonIdInstalled = "installed";
     inline constexpr StringLiteral JsonIdJob = "job";
+    inline constexpr StringLiteral JsonIdKeepAvailableInPercentage = "keep-available-in-percentage";
     inline constexpr StringLiteral JsonIdKey = "key";
     inline constexpr StringLiteral JsonIdKind = "kind";
     inline constexpr StringLiteral JsonIdLicense = "license";
@@ -72,6 +74,8 @@ namespace vcpkg
     inline constexpr StringLiteral JsonIdManifestModeEnabled = "manifest-mode-enabled";
     inline constexpr StringLiteral JsonIdManifestRoot = "manifest-root";
     inline constexpr StringLiteral JsonIdManifests = "manifests";
+    inline constexpr StringLiteral JsonIdMaxAgeInDays = "max-age-in-days";
+    inline constexpr StringLiteral JsonIdMaxSizeInGb = "max-size-in-gb";
     inline constexpr StringLiteral JsonIdMessage = "message";
     inline constexpr StringLiteral JsonIdMicrosoft = "microsoft";
     inline constexpr StringLiteral JsonIdMinVersion = "min-version";
@@ -359,12 +363,15 @@ namespace vcpkg
     inline constexpr StringLiteral FileIssueBodyMD = "issue_body.md";
     inline constexpr StringLiteral FileLicense = "LICENSE";
     inline constexpr StringLiteral FileLicenseDotTxt = "LICENSE.txt";
+    inline constexpr StringLiteral FileLock = "lock";
     inline constexpr StringLiteral FileManifestInfo = "manifest-info.json";
     inline constexpr StringLiteral FilePortfileDotCMake = "portfile.cmake";
     inline constexpr StringLiteral FileReadmeDotLog = "readme.log";
+    inline constexpr StringLiteral FileSettingsDotJson = "settings.json";
     inline constexpr StringLiteral FileShare = "share";
     inline constexpr StringLiteral FileStatus = "status";
     inline constexpr StringLiteral FileStatusNew = "status-new";
+    inline constexpr StringLiteral FileSync = "sync";
     inline constexpr StringLiteral FileTestedSpecDotTxt = "tested-spec.txt";
     inline constexpr StringLiteral FileTools = "tools";
     inline constexpr StringLiteral FileUpdates = "updates";

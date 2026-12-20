@@ -18,6 +18,7 @@
 #include <vcpkg/base/xmlserializer.h>
 
 #include <vcpkg/archives.h>
+#include <vcpkg/binarycaching.files-cache.h>
 #include <vcpkg/binarycaching.h>
 #include <vcpkg/binarycaching.private.h>
 #include <vcpkg/dependencies.h>
@@ -283,9 +284,6 @@ namespace
         return buildtrees / fmt::format("{}_{}.zip", spec.name(), abi);
     }
 
-    Path files_archive_parent_path(const std::string& abi) { return Path(abi.substr(0, 2)); }
-    Path files_archive_subpath(const std::string& abi) { return files_archive_parent_path(abi) / (abi + ".zip"); }
-
     struct FilesWriteBinaryProvider : IWriteBinaryProvider
     {
         FilesWriteBinaryProvider(std::vector<Path>&& dirs) : m_dirs(std::move(dirs)) { }
@@ -295,34 +293,67 @@ namespace
                             const BinaryPackageWriteInfo& request) override
         {
             const auto& zip_path = request.zip_path.value_or_exit(VCPKG_LINE_INFO);
+            std::error_code size_ec;
+            uint64_t file_size = fs.file_size(zip_path, size_ec);
+            if (size_ec)
+            {
+                // storing the archive will fail and report the problem
+                file_size = 0;
+            }
             size_t count_stored = 0;
             // Can't rename if zip_path should be coppied to multiple locations;
             // otherwise, the original file would be gone.
             const bool can_attempt_rename = m_dirs.size() == 1 && request.unique_write_provider;
-            for (const auto& archives_root_dir : m_dirs)
+            for (size_t index = 0; index < m_dirs.size(); ++index)
             {
+                const auto& archives_root_dir = m_dirs[index];
+                if (index >= m_cache_managers.size())
+                {
+                    m_cache_managers.emplace_back(context, fs, archives_root_dir);
+                }
+                auto& cache_manager = m_cache_managers[index];
+
                 const auto archive_parent_path = archives_root_dir / files_archive_parent_path(request.package_abi);
                 fs.create_directories(archive_parent_path, IgnoreErrors{});
                 const auto archive_path = archive_parent_path / (request.package_abi + ".zip");
+
+                // First move or copy the archive to a temporary file next to its final location, outside of the cache
+                // lock because a copy can take a while. This also avoids races between different vcpkg instances
+                // trying to upload the same archive, e.g. if 2 machines try to upload to a shared binary cache.
                 const auto archive_temp_path = Path(fmt::format("{}.{}", archive_path.native(), get_process_id()));
                 std::error_code ec;
+                bool staged = false;
                 if (can_attempt_rename)
                 {
-                    fs.rename_or_delete(zip_path, archive_path, ec);
+                    fs.rename(zip_path, archive_temp_path, ec);
+                    // the rename fails if buildtrees and the binary cache are on different file systems
+                    staged = !ec;
                 }
 
-                if (!can_attempt_rename || (ec && ec == std::make_error_condition(std::errc::cross_device_link)))
+                if (!staged && (!ec || ec == std::make_error_condition(std::errc::cross_device_link)))
                 {
-                    // either we need to make a copy or the rename failed because buildtrees and the binary
-                    // cache write target are on different filesystems, copy to a sibling in that directory and rename
-                    // into place
-                    // First copy to temporary location to avoid race between different vcpkg instances trying to upload
-                    // the same archive, e.g. if 2 machines try to upload to a shared binary cache.
                     fs.copy_file(zip_path, archive_temp_path, CopyOptions::overwrite_existing, ec);
-                    if (!ec)
+                }
+
+                if (!ec)
+                {
+                    switch (cache_manager.store(
+                        context, archive_temp_path, archive_path, request.package_abi, file_size, ec))
                     {
-                        fs.rename_or_delete(archive_temp_path, archive_path, ec);
+                        case FilesCacheStoreResult::Stored:
+                        case FilesCacheStoreResult::AlreadyPresent: count_stored++; break;
+                        case FilesCacheStoreResult::DoesNotFit:
+                            context.report(
+                                DiagnosticLine{DiagKind::Warning,
+                                               msg::format(msgFileCacheArchiveDoesNotFit, msg::path = archive_path)});
+                            break;
+                        case FilesCacheStoreResult::Failed: break;
+                        default: Checks::unreachable(VCPKG_LINE_INFO);
                     }
+                }
+                else
+                {
+                    fs.remove(archive_temp_path, IgnoreErrors{});
                 }
 
                 if (ec)
@@ -331,10 +362,6 @@ namespace
                                                   msg::format(msgFailedToStoreBinaryCache, msg::path = archive_path)
                                                       .append_raw('\n')
                                                       .append_raw(ec.message())});
-                }
-                else
-                {
-                    count_stored++;
                 }
             }
             return count_stored;
@@ -345,6 +372,7 @@ namespace
 
     private:
         std::vector<Path> m_dirs;
+        std::vector<FilesCacheManager> m_cache_managers;
     };
 
     enum class RemoveWhen

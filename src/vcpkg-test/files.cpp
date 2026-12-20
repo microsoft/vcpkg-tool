@@ -2,12 +2,14 @@
 
 #include <vcpkg-test/util.h>
 
+#include <vcpkg/base/chrono.h>
 #include <vcpkg/base/diagnostics.h>
 #include <vcpkg/base/files.h>
 #include <vcpkg/base/strings.h>
 
 #include <iostream>
 #include <random>
+#include <thread>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -1094,6 +1096,36 @@ TEST_CASE ("copy_symlink", "[files]")
 
     REQUIRE_FALSE(fs.exists(temp_dir, ec));
     CHECK_EC_ON_FILE(temp_dir, ec);
+}
+
+TEST_CASE ("file times", "[files]")
+{
+    urbg_t urbg;
+
+    auto& fs = setup();
+
+    auto temp_file = base_temporary_directory() / get_random_filename(urbg, "_file_times");
+    INFO("temp file is: " << temp_file.native());
+    std::error_code ec;
+    fs.write_contents(temp_file, "some file contents", VCPKG_LINE_INFO);
+    auto last_write = fs.last_write_time(temp_file, ec);
+    CHECK_EC_ON_FILE(temp_file, ec);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    fs.write_contents(temp_file, "new file content", VCPKG_LINE_INFO);
+    auto last_write_new = fs.last_write_time(temp_file, ec);
+    CHECK_EC_ON_FILE(temp_file, ec);
+    REQUIRE(last_write <= last_write_new);
+    auto last_access = fs.last_access_time(temp_file, ec);
+    CHECK_EC_ON_FILE(temp_file, ec);
+    last_access -= to_file_time_duration(std::chrono::hours(50));
+    fs.last_access_time(temp_file, last_access, ec);
+    CHECK_EC_ON_FILE(temp_file, ec);
+    auto new_last_access = fs.last_access_time(temp_file, ec);
+    CHECK_EC_ON_FILE(temp_file, ec);
+    REQUIRE(last_access == new_last_access);
+
+    fs.remove(temp_file, ec);
+    CHECK_EC_ON_FILE(temp_file, ec);
 }
 
 TEST_CASE ("LinesCollector", "[files]")
