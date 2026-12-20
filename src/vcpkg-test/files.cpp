@@ -2,6 +2,7 @@
 
 #include <vcpkg-test/util.h>
 
+#include <vcpkg/base/chrono.h>
 #include <vcpkg/base/diagnostics.h>
 #include <vcpkg/base/files.h>
 #include <vcpkg/base/strings.h>
@@ -172,8 +173,6 @@ namespace
     const Filesystem& setup()
     {
         std::error_code ec;
-        real_filesystem.remove_all(base_temporary_directory(), ec);
-        CHECK_EC_ON_FILE(base_temporary_directory(), ec);
         real_filesystem.create_directory(base_temporary_directory(), ec);
         CHECK_EC_ON_FILE(base_temporary_directory(), ec);
 
@@ -1118,8 +1117,7 @@ TEST_CASE ("file times", "[files]")
     REQUIRE(last_write <= last_write_new);
     auto last_access = fs.last_access_time(temp_file, ec);
     CHECK_EC_ON_FILE(temp_file, ec);
-    using namespace std::chrono;
-    last_access -= duration_cast<nanoseconds>(hours(50)).count();
+    last_access -= to_file_time_duration(std::chrono::hours(50));
     fs.last_access_time(temp_file, last_access, ec);
     CHECK_EC_ON_FILE(temp_file, ec);
     auto new_last_access = fs.last_access_time(temp_file, ec);

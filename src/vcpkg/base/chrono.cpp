@@ -2,8 +2,41 @@
 #include <vcpkg/base/fmt.h>
 #include <vcpkg/base/optional.h>
 
+#if defined(_WIN32)
+#include <filesystem>
+#endif // ^^^ _WIN32
+
 namespace vcpkg
 {
+    int64_t to_file_time_duration(std::chrono::nanoseconds duration) noexcept
+    {
+#if defined(_WIN32)
+        return std::chrono::duration_cast<std::filesystem::file_time_type::duration>(duration).count();
+#else  // ^^^ _WIN32 // !_WIN32 vvv
+        return duration.count();
+#endif // ^^^ !_WIN32
+    }
+
+#if defined(_WIN32)
+    // On Windows, file times count 100ns intervals since 1601-01-01 (the FILETIME epoch)
+    static constexpr int64_t FILE_TIME_TICKS_PER_SECOND = 10'000'000;
+    static constexpr int64_t SECONDS_FROM_FILE_TIME_EPOCH_TO_UNIX_EPOCH = 11'644'473'600;
+#else  // ^^^ _WIN32 // !_WIN32 vvv
+    // Elsewhere, file times count nanoseconds since the Unix epoch
+    static constexpr int64_t FILE_TIME_TICKS_PER_SECOND = 1'000'000'000;
+    static constexpr int64_t SECONDS_FROM_FILE_TIME_EPOCH_TO_UNIX_EPOCH = 0;
+#endif // ^^^ !_WIN32
+
+    int64_t file_time_to_unix_seconds(int64_t file_time) noexcept
+    {
+        return file_time / FILE_TIME_TICKS_PER_SECOND - SECONDS_FROM_FILE_TIME_EPOCH_TO_UNIX_EPOCH;
+    }
+
+    int64_t unix_seconds_to_file_time(int64_t seconds) noexcept
+    {
+        return (seconds + SECONDS_FROM_FILE_TIME_EPOCH_TO_UNIX_EPOCH) * FILE_TIME_TICKS_PER_SECOND;
+    }
+
     static std::time_t get_current_time_as_time_since_epoch()
     {
         using std::chrono::system_clock;

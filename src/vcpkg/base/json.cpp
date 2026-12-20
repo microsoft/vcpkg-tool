@@ -735,19 +735,15 @@ namespace vcpkg::Json
 
                 if (current == '0')
                 {
+                    number_to_parse.push_back('0');
                     current = next();
-                    if (current == '.')
-                    {
-                        number_to_parse.append("0.");
-                        floating = true;
-                        current = next();
-                    }
-                    else if (is_ascii_digit(current))
+                    if (is_ascii_digit(current))
                     {
                         add_error(msg::format(msgUnexpectedDigitsAfterLeadingZero));
                         return Value();
                     }
-                    else
+
+                    if (current != '.' && current != 'e' && current != 'E')
                     {
                         if (negative)
                         {
@@ -759,13 +755,16 @@ namespace vcpkg::Json
                         }
                     }
                 }
-
-                while (is_ascii_digit(current))
+                else
                 {
-                    number_to_parse.push_back(static_cast<char>(current));
-                    current = next();
+                    while (is_ascii_digit(current))
+                    {
+                        number_to_parse.push_back(static_cast<char>(current));
+                        current = next();
+                    }
                 }
-                if (!floating && current == '.')
+
+                if (current == '.')
                 {
                     floating = true;
                     number_to_parse.push_back('.');
@@ -773,6 +772,28 @@ namespace vcpkg::Json
                     if (!is_ascii_digit(current))
                     {
                         add_error(msg::format(msgExpectedDigitsAfterDecimal));
+                        return Value();
+                    }
+                    while (is_ascii_digit(current))
+                    {
+                        number_to_parse.push_back(static_cast<char>(current));
+                        current = next();
+                    }
+                }
+
+                if (current == 'e' || current == 'E')
+                {
+                    floating = true;
+                    number_to_parse.push_back('e');
+                    current = next();
+                    if (current == '+' || current == '-')
+                    {
+                        number_to_parse.push_back(static_cast<char>(current));
+                        current = next();
+                    }
+                    if (!is_ascii_digit(current))
+                    {
+                        add_error(msg::format(msgExpectedDigitsInExponent));
                         return Value();
                     }
                     while (is_ascii_digit(current))
@@ -1222,17 +1243,6 @@ namespace vcpkg::Json
         }
 
         return true;
-    }
-
-    ExpectedL<ParsedJson> parse_file(const ReadOnlyFilesystem& fs, const Path& json_file, std::error_code& ec)
-    {
-        auto res = fs.read_contents(json_file, ec);
-        if (ec)
-        {
-            return format_filesystem_call_error(ec, "read_contents", {json_file});
-        }
-
-        return parse(res, json_file);
     }
 
     ExpectedL<ParsedJson> parse(StringView json, StringView origin) { return Parser::parse(json, origin); }

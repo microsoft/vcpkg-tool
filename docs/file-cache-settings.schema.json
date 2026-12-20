@@ -17,17 +17,20 @@
     "max-size-in-gb": {
       "description": "The maximum size of the cache in gigabytes. 0 means no limit.",
       "type": "number",
-      "minimum": 0
+      "minimum": 0,
+      "maximum": 1000000000
     },
     "max-age-in-days": {
       "description": "The maximum age of the cache entries in days. 0 means no limit.",
       "type": "number",
-      "minimum": 0
+      "minimum": 0,
+      "maximum": 100000
     },
     "keep-available-in-percentage": {
       "description": "How much space should be kept available on the disk in percentage. 0 disables this check. Defaults to 4.",
       "type": "number",
-      "minimum": 0
+      "minimum": 0,
+      "maximum": 100
     }
   },
   "patternProperties": {

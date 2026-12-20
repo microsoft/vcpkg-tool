@@ -18,7 +18,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <chrono>
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -148,16 +147,12 @@ namespace vcpkg
         //    ~ILineReader();
     };
 
-    struct space_info
+    struct SpaceInfo
     {
         std::uintmax_t capacity;
         std::uintmax_t free;
         std::uintmax_t available;
     };
-
-    // Converts a duration into the units of the timestamps returned by Filesystem::file_time_now(),
-    // last_write_time() and last_access_time(); these are platform dependent (100ns on Windows, 1ns elsewhere).
-    int64_t to_file_time_duration(std::chrono::nanoseconds duration) noexcept;
 
     struct ReadOnlyFilesystem : ILineReader
     {
@@ -361,16 +356,10 @@ namespace vcpkg
         int64_t last_write_time(const Path& target, LineInfo li) const noexcept;
 
         virtual int64_t last_access_time(const Path& target, std::error_code& ec) const = 0;
-        int64_t last_access_time(const Path& target, LineInfo li) const noexcept;
 
         virtual void last_access_time(const Path& target, int64_t new_time, std::error_code& ec) const = 0;
-        void last_access_time(const Path& target, int64_t new_time, LineInfo li) const noexcept;
 
-        virtual space_info space(const Path& target, std::error_code& ec) const = 0;
-        space_info space(const Path& target, LineInfo li) const noexcept;
-
-        virtual void last_write_time(const Path& target, int64_t new_time, std::error_code& ec) const = 0;
-        void last_write_time(const Path& target, int64_t new_time, LineInfo li) const noexcept;
+        virtual SpaceInfo space(const Path& target, std::error_code& ec) const = 0;
 
         virtual bool last_write_time(DiagnosticContext& context, const Path& target, int64_t new_time) const = 0;
 

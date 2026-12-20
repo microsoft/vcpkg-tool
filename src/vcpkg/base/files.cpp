@@ -341,6 +341,47 @@ namespace
     }
 
 #if defined(_WIN32)
+    struct FileHandle
+    {
+        HANDLE h_file;
+        FileHandle() = delete;
+        FileHandle(const FileHandle&) = delete;
+        FileHandle& operator=(const FileHandle&) = delete;
+
+        FileHandle(const wchar_t* file_name,
+                   DWORD desired_access,
+                   DWORD share_mode,
+                   DWORD creation_disposition,
+                   DWORD flags_and_attributes,
+                   std::error_code& ec) noexcept
+            : h_file(::CreateFileW(
+                  file_name, desired_access, share_mode, nullptr, creation_disposition, flags_and_attributes, 0))
+        {
+            if (h_file == INVALID_HANDLE_VALUE)
+            {
+                const auto last_error = static_cast<int>(GetLastError());
+                ec.assign(last_error, std::system_category());
+            }
+            else
+            {
+                ec.clear();
+            }
+        }
+
+        // bug in MSVC considers h_file uninitialized:
+        // https://developercommunity.visualstudio.com/t/Spurious-warning-C6001-Using-uninitial/1299941
+        VCPKG_MSVC_WARNING(push)
+        VCPKG_MSVC_WARNING(disable : 6001)
+        ~FileHandle()
+        {
+            if (h_file != INVALID_HANDLE_VALUE)
+            {
+                Checks::check_exit(VCPKG_LINE_INFO, ::CloseHandle(h_file));
+            }
+        }
+        VCPKG_MSVC_WARNING(pop)
+    };
+
     struct RemoveAllErrorInfo
     {
         std::error_code ec;
@@ -2417,58 +2458,6 @@ namespace vcpkg
         return result;
     }
 
-    int64_t to_file_time_duration(std::chrono::nanoseconds duration) noexcept
-    {
-#if defined(_WIN32)
-        return std::chrono::duration_cast<stdfs::file_time_type::duration>(duration).count();
-#else  // ^^^ _WIN32 // !_WIN32 vvv
-        return duration.count();
-#endif // ^^^ !_WIN32
-    }
-
-    int64_t Filesystem::last_access_time(const Path& target, vcpkg::LineInfo li) const noexcept
-    {
-        std::error_code ec;
-        auto result = this->last_access_time(target, ec);
-        if (ec)
-        {
-            exit_filesystem_call_error(li, ec, __func__, {target});
-        }
-
-        return result;
-    }
-
-    void Filesystem::last_access_time(const Path& target, int64_t new_time, vcpkg::LineInfo li) const noexcept
-    {
-        std::error_code ec;
-        this->last_access_time(target, new_time, ec);
-        if (ec)
-        {
-            exit_filesystem_call_error(li, ec, __func__, {target});
-        }
-    }
-
-    space_info Filesystem::space(const Path& target, vcpkg::LineInfo li) const noexcept
-    {
-        std::error_code ec;
-        auto result = this->space(target, ec);
-        if (ec)
-        {
-            exit_filesystem_call_error(li, ec, __func__, {target});
-        }
-        return result;
-    }
-
-    void Filesystem::last_write_time(const Path& target, int64_t new_time, vcpkg::LineInfo li) const noexcept
-    {
-        std::error_code ec;
-        this->last_write_time(target, new_time, ec);
-        if (ec)
-        {
-            exit_filesystem_call_error(li, ec, __func__, {target});
-        }
-    }
-
     void Filesystem::write_lines(const Path& file_path, const std::vector<std::string>& lines, LineInfo li) const
     {
         std::error_code ec;
@@ -4121,7 +4110,7 @@ namespace vcpkg
 #if defined(_WIN32)
             auto wide_path = Strings::to_utf16(target.native());
             FileHandle fh(wide_path.c_str(),
-                          GENERIC_READ,
+                          FILE_READ_ATTRIBUTES,
                           FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
                           OPEN_EXISTING,
                           0,
@@ -4143,9 +4132,9 @@ namespace vcpkg
             {
                 ec.clear();
 #ifdef __APPLE__
-                return s.st_atimespec.tv_sec * 1'000'000'000 + s.st_atimespec.tv_nsec;
+                return int64_t{s.st_atimespec.tv_sec} * 1'000'000'000 + s.st_atimespec.tv_nsec;
 #else
-                return s.st_atim.tv_sec * 1'000'000'000 + s.st_atim.tv_nsec;
+                return int64_t{s.st_atim.tv_sec} * 1'000'000'000 + s.st_atim.tv_nsec;
 #endif
             }
 
@@ -4191,11 +4180,11 @@ namespace vcpkg
 #endif // ^^^ !_WIN32
         }
 
-        virtual space_info space(const Path& target, std::error_code& ec) const override
+        virtual SpaceInfo space(const Path& target, std::error_code& ec) const override
         {
 #if defined(_WIN32)
             auto result = stdfs::space(to_stdfs_path(target), ec);
-            space_info info;
+            SpaceInfo info;
             info.capacity = result.capacity;
             info.free = result.free;
             info.available = result.available;
@@ -4208,33 +4197,8 @@ namespace vcpkg
                 constexpr auto err = static_cast<std::uintmax_t>(-1);
                 return {err, err, err};
             }
+            ec.clear();
             return {buf.f_blocks * buf.f_frsize, buf.f_bfree * buf.f_frsize, buf.f_bavail * buf.f_frsize};
-#endif // ^^^ !_WIN32
-        }
-
-        void last_write_time(const Path& target, int64_t new_time, std::error_code& ec) const override
-        {
-#if defined(_WIN32)
-            stdfs::last_write_time(to_stdfs_path(target),
-                                   stdfs::file_time_type::time_point{stdfs::file_time_type::time_point::duration {
-                                       new_time
-                                   }},
-                                   ec);
-
-#else  // ^^^ _WIN32 // !_WIN32 vvv
-            PosixFd fd(target.c_str(), O_WRONLY, ec);
-            if (ec)
-            {
-                return;
-            }
-            timespec times[2]; // last access and modification time
-            times[0].tv_nsec = UTIME_OMIT;
-            times[1].tv_nsec = new_time % 1'000'000'000;
-            times[1].tv_sec = new_time / 1'000'000'000;
-            if (futimens(fd.get(), times))
-            {
-                ec.assign(errno, std::system_category());
-            }
 #endif // ^^^ !_WIN32
         }
 
@@ -4423,7 +4387,8 @@ namespace vcpkg
                 }
 
                 auto err = errno;
-                if (err == EWOULDBLOCK)
+                // The Linux CIFS client reports a lock held by another client as EACCES instead of EWOULDBLOCK.
+                if (err == EWOULDBLOCK || err == EACCES)
                 {
                     return false;
                 }
@@ -4757,13 +4722,11 @@ namespace vcpkg
 
         void last_access_time(const Path&, int64_t, std::error_code& ec) const override { assign_not_supported(ec); }
 
-        space_info space(const Path&, std::error_code& ec) const override
+        SpaceInfo space(const Path&, std::error_code& ec) const override
         {
             assign_not_supported(ec);
             return {};
         }
-
-        void last_write_time(const Path&, int64_t, std::error_code& ec) const override { assign_not_supported(ec); }
 
         bool last_write_time(DiagnosticContext& context, const Path&, int64_t) const override
         {

@@ -166,6 +166,49 @@ TEST_CASE ("JSON parse floats", "[json]")
     REQUIRE_THAT(res.get()->value.number(VCPKG_LINE_INFO), Catch::WithinULP(-12345.6789, 3));
 }
 
+TEST_CASE ("JSON parse floats with exponent", "[json]")
+{
+    const std::pair<const char*, double> cases[] = {
+        {"1e5", 1e5},
+        {"1E5", 1e5},
+        {"1e+5", 1e5},
+        {"1e-05", 1e-5},
+        {"-2.5e3", -2.5e3},
+        {"0e0", 0.0},
+        {"0.5e-1", 0.05},
+        {"-0E2", -0.0},
+    };
+    for (const auto& test_case : cases)
+    {
+        INFO(test_case.first);
+        auto res = Json::parse(test_case.first, "test");
+        REQUIRE(res);
+        REQUIRE(res.get()->value.is_number());
+        REQUIRE(!res.get()->value.is_integer());
+        REQUIRE_THAT(res.get()->value.number(VCPKG_LINE_INFO), Catch::WithinULP(test_case.second, 3));
+    }
+
+    for (const char* invalid : {"1e", "1e+", "1E-", "1ex", "0.", "1."})
+    {
+        INFO(invalid);
+        REQUIRE(!Json::parse(invalid, "test"));
+    }
+}
+
+TEST_CASE ("JSON stringify and parse numbers round trip", "[json]")
+{
+    for (double value : {0.00001, 1e20, 4.0, 0.000000001, 123.456, -1e-300})
+    {
+        INFO(value);
+        auto text = Json::stringify(Value::number(value));
+        INFO(text);
+        auto res = Json::parse(text, "test");
+        REQUIRE(res);
+        REQUIRE(res.get()->value.is_number());
+        REQUIRE(res.get()->value.number(VCPKG_LINE_INFO) == value);
+    }
+}
+
 TEST_CASE ("JSON parse arrays", "[json]")
 {
     auto res = Json::parse("[]", "test");
