@@ -57,6 +57,7 @@ namespace vcpkg
         virtual ~ToolCache() = default;
 
         virtual const Path* get_tool_path(DiagnosticContext& context, const Filesystem& fs, StringView tool) const = 0;
+        virtual Optional<Path> get_installed_git(DiagnosticContext& context, const Filesystem& fs) const = 0;
         virtual const std::string* get_tool_version(DiagnosticContext& context,
                                                     const Filesystem& fs,
                                                     StringView tool) const = 0;

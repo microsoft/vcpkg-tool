@@ -47,6 +47,12 @@ sudo apt install nodejs cmake ninja-build gcc build-essential git zip unzip
 sudo npm install -g @microsoft/rush
 ```
 
+## Restoring vcpkg-artifacts dependencies
+
+Run `npm --prefix vcpkg-artifacts ci` from the repository root.
+The [project npm configuration](vcpkg-artifacts/.npmrc) and
+[lockfile](vcpkg-artifacts/package-lock.json) use Microsoft's Package Feed Proxy.
+
 # License
 
 The product code in this repository is licensed under the [MIT License](LICENSE.txt). The tests
