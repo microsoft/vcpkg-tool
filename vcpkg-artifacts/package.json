@@ -41,7 +41,7 @@
     "@snyk/nuget-semver": "1.6.0",
     "chalk": "5.4.1",
     "cli-progress": "3.12.0",
-    "semver": "7.7.2",
+    "semver": "7.8.6",
     "sorted-btree": "1.8.1",
     "strip-ansi": "7.1.0",
     "vscode-uri": "3.1.0",
@@ -50,7 +50,7 @@
   },
   "overrides": {
     "diff": "8.0.3",
-    "serialize-javascript": "7.0.5",
+    "serialize-javascript": "7.1.5",
     "uuid": "11.1.1"
   }
 }
