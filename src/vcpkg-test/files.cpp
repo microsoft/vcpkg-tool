@@ -2,17 +2,22 @@
 
 #include <vcpkg-test/util.h>
 
+#include <vcpkg/base/chrono.h>
 #include <vcpkg/base/diagnostics.h>
 #include <vcpkg/base/files.h>
+#include <vcpkg/base/message_sinks.h>
 #include <vcpkg/base/strings.h>
 
+#include <atomic>
 #include <iostream>
 #include <random>
+#include <thread>
 #include <vector>
 
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <signal.h>
+#include <unistd.h>
 
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -1095,6 +1100,228 @@ TEST_CASE ("copy_symlink", "[files]")
     REQUIRE_FALSE(fs.exists(temp_dir, ec));
     CHECK_EC_ON_FILE(temp_dir, ec);
 }
+
+TEST_CASE ("file times", "[files]")
+{
+    urbg_t urbg;
+
+    auto& fs = setup();
+
+    auto temp_file = base_temporary_directory() / get_random_filename(urbg, "_file_times");
+    INFO("temp file is: " << temp_file.native());
+    std::error_code ec;
+    fs.write_contents(temp_file, "some file contents", VCPKG_LINE_INFO);
+    auto last_write = fs.last_write_time(temp_file, ec);
+    CHECK_EC_ON_FILE(temp_file, ec);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    fs.write_contents(temp_file, "new file content", VCPKG_LINE_INFO);
+    auto last_write_new = fs.last_write_time(temp_file, ec);
+    CHECK_EC_ON_FILE(temp_file, ec);
+    REQUIRE(last_write <= last_write_new);
+    auto last_access = fs.last_access_time(temp_file, ec);
+    CHECK_EC_ON_FILE(temp_file, ec);
+    last_access -= to_file_time_duration(std::chrono::hours(50));
+    fs.last_access_time(temp_file, last_access, ec);
+    CHECK_EC_ON_FILE(temp_file, ec);
+    auto new_last_access = fs.last_access_time(temp_file, ec);
+    CHECK_EC_ON_FILE(temp_file, ec);
+    REQUIRE(last_access == new_last_access);
+
+    // File times use one clock on each platform, whatever the standard library is, and convert to Unix time
+    const int64_t unix_now =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    CHECK(std::abs(file_time_to_unix_seconds(fs.file_time_now()) - unix_now) <= 5);
+    CHECK(std::abs(file_time_to_unix_seconds(last_write_new) - unix_now) <= 60);
+    CHECK(std::abs(file_time_to_unix_seconds(new_last_access) - (unix_now - 50 * 60 * 60)) <= 60);
+    const int64_t fixed_time = unix_seconds_to_file_time(1'700'000'000);
+    SinkBufferedDiagnosticContext context{null_sink};
+    REQUIRE(fs.last_write_time(context, temp_file, fixed_time));
+    CHECK(fs.last_write_time(temp_file, VCPKG_LINE_INFO) == fixed_time);
+    CHECK(file_time_to_unix_seconds(fs.last_write_time(temp_file, VCPKG_LINE_INFO)) == 1'700'000'000);
+    CHECK(file_time_to_unix_seconds(fixed_time + to_file_time_duration(std::chrono::hours(1))) == 1'700'000'000 + 3600);
+
+    fs.remove(temp_file, ec);
+    CHECK_EC_ON_FILE(temp_file, ec);
+}
+
+TEST_CASE ("WriteFilePointer creates a file exclusively", "[files]")
+{
+    urbg_t urbg;
+    auto& fs = setup();
+    const auto path = base_temporary_directory() / get_random_filename(urbg, "_exclusive");
+    INFO("file is: " << path.native());
+
+    std::error_code ec;
+    {
+        WriteFilePointer file(path, Append::NO, Overwrite::NO, ec);
+        REQUIRE(!ec);
+        REQUIRE(file.write("first", 1, 5) == 5);
+    }
+
+    {
+        WriteFilePointer file(path, Append::NO, Overwrite::NO, ec);
+        CHECK(ec == std::errc::file_exists);
+        CHECK(!file);
+    }
+
+    CHECK(fs.read_contents(path, VCPKG_LINE_INFO) == "first");
+    fs.remove(path, VCPKG_LINE_INFO);
+}
+
+TEST_CASE ("file_size clears the error code on success", "[files]")
+{
+    urbg_t urbg;
+    auto& fs = setup();
+    const auto temp_file = base_temporary_directory() / get_random_filename(urbg, "_file_size");
+    INFO("temp file is: " << temp_file.native());
+    fs.write_contents(temp_file, "12345", VCPKG_LINE_INFO);
+
+    // an error code reused from a failed call, e.g. for a file that vanished
+    std::error_code ec;
+    (void)fs.file_size(Path(temp_file.native() + ".missing"), ec);
+    REQUIRE(ec);
+    CHECK(fs.file_size(temp_file, ec) == 5);
+    CHECK(!ec);
+    fs.remove(temp_file, VCPKG_LINE_INFO);
+}
+
+#if defined(_WIN32)
+TEST_CASE ("exclusive file lock waits while the lock file is delete pending", "[files]")
+{
+    // The lock file is opened with FILE_FLAG_DELETE_ON_CLOSE. Between the previous holder closing its handle and the
+    // file system deleting the file, CreateFileW fails with ERROR_ACCESS_DENIED (STATUS_DELETE_PENDING). That is
+    // contention, not an error.
+    urbg_t urbg;
+    auto& fs = setup();
+    const auto lock_path = base_temporary_directory() / get_random_filename(urbg, "_delete_pending_lock");
+    INFO("lock file is: " << lock_path.native());
+
+    const auto wide_path = Strings::to_utf16(lock_path.native());
+    HANDLE pending = ::CreateFileW(wide_path.c_str(),
+                                   DELETE,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   nullptr,
+                                   OPEN_ALWAYS,
+                                   FILE_ATTRIBUTE_NORMAL,
+                                   nullptr);
+    REQUIRE(pending != INVALID_HANDLE_VALUE);
+    FILE_DISPOSITION_INFO disposition{TRUE};
+    REQUIRE(::SetFileInformationByHandle(pending, FileDispositionInfo, &disposition, sizeof(disposition)));
+
+    // The file stays delete pending until this handle is closed
+    std::thread closer([pending] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        ::CloseHandle(pending);
+    });
+
+    SinkBufferedDiagnosticContext context{null_sink};
+    auto lock = fs.try_take_exclusive_file_lock(context, lock_path);
+    closer.join();
+    CHECK(context.to_string() == "");
+    REQUIRE(lock);
+    lock.reset();
+    CHECK_FALSE(fs.exists(lock_path, IgnoreErrors{}));
+}
+#endif // ^^^ _WIN32
+
+#if defined(__linux__)
+namespace
+{
+    // Counts the file descriptors of this process that refer to path
+    int count_open_descriptors(const std::string& path)
+    {
+        int count = 0;
+        char target[4096];
+        for (int fd = 0; fd < 1024; ++fd)
+        {
+            const auto link = "/proc/self/fd/" + std::to_string(fd);
+            const auto length = ::readlink(link.c_str(), target, sizeof(target));
+            if (length > 0 && std::string(target, static_cast<size_t>(length)) == path)
+            {
+                ++count;
+            }
+        }
+        return count;
+    }
+}
+
+TEST_CASE ("exclusive file lock does not keep the file open while it waits", "[files]")
+{
+    // On a network share, Windows takes the lock by opening the file without sharing it, which fails while any other
+    // client has the file open. So an instance that waits for the lock must close the file between its attempts.
+    urbg_t urbg;
+    auto& fs = setup();
+    const auto lock_path = base_temporary_directory() / get_random_filename(urbg, "_waiting_lock");
+    INFO("lock file is: " << lock_path.native());
+
+    SinkBufferedDiagnosticContext context{null_sink};
+    auto holder = fs.try_take_exclusive_file_lock(context, lock_path);
+    REQUIRE(holder);
+    REQUIRE(count_open_descriptors(lock_path.native()) == 1);
+
+    std::atomic<bool> waiting{true};
+    int samples = 0;
+    int samples_with_waiter = 0;
+    std::thread sampler([&] {
+        while (waiting)
+        {
+            ++samples;
+            if (count_open_descriptors(lock_path.native()) > 1)
+            {
+                ++samples_with_waiter;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    });
+
+    // flock() locks belong to the open file, so a second attempt in this process waits as well and gives up
+    SinkBufferedDiagnosticContext waiter_context{null_sink};
+    auto waiter = fs.try_take_exclusive_file_lock(waiter_context, lock_path);
+    waiting = false;
+    sampler.join();
+    CHECK_FALSE(waiter);
+    CHECK(!waiter_context.lines.empty());
+
+    // The file is open only for the moment of each attempt
+    INFO("samples: " << samples << ", with the waiter's descriptor: " << samples_with_waiter);
+    REQUIRE(samples > 20);
+    CHECK(samples_with_waiter * 4 < samples);
+
+    holder.reset();
+    fs.remove(lock_path, VCPKG_LINE_INFO);
+}
+#endif // ^^^ __linux__
+
+#if !defined(_WIN32)
+TEST_CASE ("exclusive file lock can be shared with other users", "[files]")
+{
+    urbg_t urbg;
+    auto& fs = setup();
+    SinkBufferedDiagnosticContext context{null_sink};
+
+    // The lock file gets the permissions that the umask allows, like the other files in a shared directory
+    const auto lock_path = base_temporary_directory() / get_random_filename(urbg, "_shared_lock");
+    const auto old_umask = ::umask(S_IWOTH);
+    auto lock = fs.try_take_exclusive_file_lock(context, lock_path);
+    ::umask(old_umask);
+    REQUIRE(lock);
+    struct stat lock_stat;
+    REQUIRE(::stat(lock_path.c_str(), &lock_stat) == 0);
+    CHECK((lock_stat.st_mode & 0777) == (S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH));
+    lock.reset();
+    fs.remove(lock_path, IgnoreErrors{});
+
+    // A lock file that this user can't write, e.g. one that another user created, can still be used
+    const auto read_only_path = base_temporary_directory() / get_random_filename(urbg, "_read_only_lock");
+    fs.write_contents(read_only_path, "", VCPKG_LINE_INFO);
+    REQUIRE(::chmod(read_only_path.c_str(), S_IRUSR | S_IRGRP | S_IROTH) == 0);
+    lock = fs.try_take_exclusive_file_lock(context, read_only_path);
+    CHECK(lock);
+    CHECK(context.lines.empty());
+    lock.reset();
+    fs.remove(read_only_path, IgnoreErrors{});
+}
+#endif // ^^^ !_WIN32
 
 TEST_CASE ("LinesCollector", "[files]")
 {

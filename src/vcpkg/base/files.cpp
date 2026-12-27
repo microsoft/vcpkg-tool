@@ -21,6 +21,7 @@
 
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #endif // !_WIN32
 
 #if defined(__linux__)
@@ -340,6 +341,47 @@ namespace
     }
 
 #if defined(_WIN32)
+    struct FileHandle
+    {
+        HANDLE h_file;
+        FileHandle() = delete;
+        FileHandle(const FileHandle&) = delete;
+        FileHandle& operator=(const FileHandle&) = delete;
+
+        FileHandle(const wchar_t* file_name,
+                   DWORD desired_access,
+                   DWORD share_mode,
+                   DWORD creation_disposition,
+                   DWORD flags_and_attributes,
+                   std::error_code& ec) noexcept
+            : h_file(::CreateFileW(
+                  file_name, desired_access, share_mode, nullptr, creation_disposition, flags_and_attributes, 0))
+        {
+            if (h_file == INVALID_HANDLE_VALUE)
+            {
+                const auto last_error = static_cast<int>(GetLastError());
+                ec.assign(last_error, std::system_category());
+            }
+            else
+            {
+                ec.clear();
+            }
+        }
+
+        // bug in MSVC considers h_file uninitialized:
+        // https://developercommunity.visualstudio.com/t/Spurious-warning-C6001-Using-uninitial/1299941
+        VCPKG_MSVC_WARNING(push)
+        VCPKG_MSVC_WARNING(disable : 6001)
+        ~FileHandle()
+        {
+            if (h_file != INVALID_HANDLE_VALUE)
+            {
+                Checks::check_exit(VCPKG_LINE_INFO, ::CloseHandle(h_file));
+            }
+        }
+        VCPKG_MSVC_WARNING(pop)
+    };
+
     struct RemoveAllErrorInfo
     {
         std::error_code ec;
@@ -1401,6 +1443,19 @@ namespace vcpkg
         }
     }
 
+    bool FilePointer::try_close() noexcept
+    {
+        if (!m_fs)
+        {
+            return true;
+        }
+
+        const bool closed = ::fclose(m_fs) == 0;
+        // The stream is released even if fclose fails
+        m_fs = 0;
+        return closed;
+    }
+
     FilePointer::~FilePointer() { close(); }
 
     ReadFilePointer::ReadFilePointer() noexcept = default;
@@ -1410,9 +1465,10 @@ namespace vcpkg
     ReadFilePointer::ReadFilePointer(const Path& file_path, std::error_code& ec) : FilePointer(file_path)
     {
 #if defined(_WIN32)
-        ec.assign(::_wfopen_s(&m_fs, to_stdfs_path(file_path).c_str(), L"rb"), std::generic_category());
+        m_fs = ::_wfsopen(to_stdfs_path(file_path).c_str(), L"rb", _SH_DENYNO);
 #else  // ^^^ _WIN32 / !_WIN32 vvv
         m_fs = ::fopen(file_path.c_str(), "rb");
+#endif // ^^^ !_WIN32
         if (m_fs)
         {
             ec.clear();
@@ -1421,7 +1477,6 @@ namespace vcpkg
         {
             ec.assign(errno, std::generic_category());
         }
-#endif // ^^^ !_WIN32
     }
 
     ReadFilePointer& ReadFilePointer::operator=(ReadFilePointer&& other) noexcept
@@ -1589,15 +1644,17 @@ namespace vcpkg
 
     WriteFilePointer::WriteFilePointer(WriteFilePointer&&) noexcept = default;
 
-    WriteFilePointer::WriteFilePointer(const Path& file_path, Append append, std::error_code& ec)
+    WriteFilePointer::WriteFilePointer(const Path& file_path, Append append, Overwrite overwrite, std::error_code& ec)
         : FilePointer(file_path)
     {
 #if defined(_WIN32)
-        m_fs = ::_wfsopen(to_stdfs_path(file_path).c_str(), append == Append::YES ? L"ab" : L"wb", _SH_DENYWR);
+        m_fs = ::_wfsopen(to_stdfs_path(file_path).c_str(),
+                          append == Append::YES ? L"ab" : (overwrite == Overwrite::YES ? L"wb" : L"wbx"),
+                          _SH_DENYWR);
         ec.assign(m_fs == nullptr ? errno : 0, std::generic_category());
         if (m_fs != nullptr) ::setvbuf(m_fs, NULL, _IONBF, 0);
 #else  // ^^^ _WIN32 / !_WIN32 vvv
-        m_fs = ::fopen(file_path.c_str(), append == Append::YES ? "ab" : "wb");
+        m_fs = ::fopen(file_path.c_str(), append == Append::YES ? "ab" : (overwrite == Overwrite::YES ? "wb" : "wbx"));
         if (m_fs)
         {
             ec.clear();
@@ -1621,6 +1678,8 @@ namespace vcpkg
     {
         return ::fwrite(buffer, element_size, element_count, m_fs);
     }
+
+    void WriteFilePointer::flush() const noexcept { ::fflush(m_fs); }
 
     int WriteFilePointer::put(int c) const noexcept { return ::fputc(c, m_fs); }
 
@@ -2562,6 +2621,7 @@ namespace vcpkg
                 return 0;
             }
 
+            ec.clear();
             return st.st_size;
 #endif // defined(_WIN32)
         }
@@ -3421,7 +3481,7 @@ namespace vcpkg
                                  const std::vector<std::string>& lines,
                                  std::error_code& ec) const override
         {
-            vcpkg::WriteFilePointer output{file_path, Append::NO, ec};
+            vcpkg::WriteFilePointer output{file_path, Append::NO, Overwrite::YES, ec};
             if (!ec)
             {
                 for (const auto& line : lines)
@@ -3994,10 +4054,61 @@ namespace vcpkg
 #endif // ^^^ !_WIN32
         }
 
+#if defined(_WIN32)
+        // On Windows, file times are FILETIME values: the number of 100-nanosecond intervals since January 1, 1601
+        // (UTC). They are used directly instead of stdfs::file_time_type, whose tick size and epoch depend on the
+        // standard library (e.g. libstdc++ on MinGW uses nanoseconds).
+        static int64_t filetime_to_int64(FILETIME filetime)
+        {
+            ULARGE_INTEGER large_integer;
+            large_integer.HighPart = filetime.dwHighDateTime;
+            large_integer.LowPart = filetime.dwLowDateTime;
+            return static_cast<int64_t>(large_integer.QuadPart);
+        }
+
+        static FILETIME int64_to_filetime(int64_t value)
+        {
+            ULARGE_INTEGER large_integer;
+            large_integer.QuadPart = static_cast<uint64_t>(value);
+            FILETIME filetime;
+            filetime.dwHighDateTime = large_integer.HighPart;
+            filetime.dwLowDateTime = large_integer.LowPart;
+            return filetime;
+        }
+
+        // Opens a file or directory to read or change its times
+        static HANDLE open_for_file_times(const Path& target, DWORD desired_access, std::error_code& ec)
+        {
+            const auto wide_path = Strings::to_utf16(target.native());
+            const HANDLE handle = ::CreateFileW(wide_path.c_str(),
+                                                desired_access,
+                                                FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                                nullptr,
+                                                OPEN_EXISTING,
+                                                FILE_FLAG_BACKUP_SEMANTICS,
+                                                nullptr);
+            if (handle == INVALID_HANDLE_VALUE)
+            {
+                ec.assign(static_cast<int>(GetLastError()), std::system_category());
+            }
+            else
+            {
+                ec.clear();
+            }
+            return handle;
+        }
+#endif // ^^^ _WIN32
+
         int64_t file_time_now() const override
         {
 #if defined(_WIN32)
-            return stdfs::file_time_type::clock::now().time_since_epoch().count();
+            FILETIME now;
+#if _WIN32_WINNT >= 0x0602 // Windows 8
+            ::GetSystemTimePreciseAsFileTime(&now);
+#else
+            ::GetSystemTimeAsFileTime(&now);
+#endif
+            return filetime_to_int64(now);
 #else // ^^^ _WIN32 // !_WIN32 vvv
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
@@ -4008,8 +4119,20 @@ namespace vcpkg
         int64_t last_write_time(const Path& target, std::error_code& ec) const override
         {
 #if defined(_WIN32)
-            auto result = stdfs::last_write_time(to_stdfs_path(target), ec);
-            return result.time_since_epoch().count();
+            const HANDLE handle = open_for_file_times(target, FILE_READ_ATTRIBUTES, ec);
+            if (ec)
+            {
+                return {};
+            }
+
+            FILETIME last_write_time;
+            const bool succeeded = ::GetFileTime(handle, nullptr, nullptr, &last_write_time) != 0;
+            if (!succeeded)
+            {
+                ec.assign(static_cast<int>(GetLastError()), std::system_category());
+            }
+            ::CloseHandle(handle);
+            return succeeded ? filetime_to_int64(last_write_time) : int64_t{};
 #else // ^^^ _WIN32 // !_WIN32 vvv
             struct stat s;
             if (::lstat(target.c_str(), &s) == 0)
@@ -4027,21 +4150,124 @@ namespace vcpkg
 #endif // ^^^ !_WIN32
         }
 
+        virtual int64_t last_access_time(const Path& target, std::error_code& ec) const override
+        {
+#if defined(_WIN32)
+            auto wide_path = Strings::to_utf16(target.native());
+            FileHandle fh(wide_path.c_str(),
+                          FILE_READ_ATTRIBUTES,
+                          FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+                          OPEN_EXISTING,
+                          0,
+                          ec);
+            if (ec)
+            {
+                return {};
+            }
+            FILETIME last_access_time;
+            if (!GetFileTime(fh.h_file, nullptr, &last_access_time, nullptr))
+            {
+                ec.assign(GetLastError(), std::system_category());
+                return {};
+            }
+            return filetime_to_int64(last_access_time);
+#else // ^^^ _WIN32 // !_WIN32 vvv
+            struct stat s;
+            if (::lstat(target.c_str(), &s) == 0)
+            {
+                ec.clear();
+#ifdef __APPLE__
+                return int64_t{s.st_atimespec.tv_sec} * 1'000'000'000 + s.st_atimespec.tv_nsec;
+#else
+                return int64_t{s.st_atim.tv_sec} * 1'000'000'000 + s.st_atim.tv_nsec;
+#endif
+            }
+
+            ec.assign(errno, std::generic_category());
+            return {};
+#endif // ^^^ !_WIN32
+        }
+
+        virtual void last_access_time(const Path& target, int64_t new_time, std::error_code& ec) const override
+        {
+#if defined(_WIN32)
+            auto wide_path = Strings::to_utf16(target.native());
+            FileHandle fh(wide_path.c_str(),
+                          FILE_WRITE_ATTRIBUTES,
+                          FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+                          OPEN_EXISTING,
+                          0,
+                          ec);
+            if (ec)
+            {
+                return;
+            }
+            auto new_last_access_time = int64_to_filetime(new_time);
+            if (!SetFileTime(fh.h_file, nullptr, &new_last_access_time, nullptr))
+            {
+                ec.assign(GetLastError(), std::system_category());
+            }
+            return;
+#else  // ^^^ _WIN32 // !_WIN32 vvv
+            PosixFd fd(target.c_str(), O_WRONLY, ec);
+            if (ec)
+            {
+                return;
+            }
+            timespec times[2]; // last access and modification time
+            times[0].tv_nsec = new_time % 1'000'000'000;
+            times[0].tv_sec = new_time / 1'000'000'000;
+            times[1].tv_nsec = UTIME_OMIT;
+            if (futimens(fd.get(), times))
+            {
+                ec.assign(errno, std::system_category());
+            }
+#endif // ^^^ !_WIN32
+        }
+
+        virtual SpaceInfo space(const Path& target, std::error_code& ec) const override
+        {
+#if defined(_WIN32)
+            auto result = stdfs::space(to_stdfs_path(target), ec);
+            SpaceInfo info;
+            info.capacity = result.capacity;
+            info.free = result.free;
+            info.available = result.available;
+            return info;
+#else  // ^^^ _WIN32 // !_WIN32 vvv
+            struct statvfs buf;
+            if (statvfs(target.c_str(), &buf))
+            {
+                ec.assign(errno, std::system_category());
+                constexpr auto err = static_cast<std::uintmax_t>(-1);
+                return {err, err, err};
+            }
+            ec.clear();
+            return {buf.f_blocks * buf.f_frsize, buf.f_bfree * buf.f_frsize, buf.f_bavail * buf.f_frsize};
+#endif // ^^^ !_WIN32
+        }
+
         virtual bool last_write_time(DiagnosticContext& context, const Path& target, int64_t new_time) const override
         {
             std::error_code ec;
 #if defined(_WIN32)
-            stdfs::last_write_time(to_stdfs_path(target),
-                                   stdfs::file_time_type{stdfs::file_time_type::duration {
-                                       new_time
-                                   }},
-                                   ec);
+            const HANDLE handle = open_for_file_times(target, FILE_WRITE_ATTRIBUTES, ec);
+            if (!ec)
+            {
+                const auto new_last_write_time = int64_to_filetime(new_time);
+                if (!::SetFileTime(handle, nullptr, nullptr, &new_last_write_time))
+                {
+                    ec.assign(static_cast<int>(GetLastError()), std::system_category());
+                }
+                ::CloseHandle(handle);
+            }
+
             if (ec)
             {
                 context.report(DiagnosticLine{DiagKind::Error,
                                               target,
                                               msg::format(msgSystemApiErrorMessage,
-                                                          msg::system_api = "std::fs::last_write_time",
+                                                          msg::system_api = "SetFileTime",
                                                           msg::exit_code = ec.value(),
                                                           msg::error_msg = ec.message())});
                 return false;
@@ -4156,9 +4382,20 @@ namespace vcpkg
             stdfs::path native;
             ExclusiveFileLock(const Path& path, std::error_code& ec) : native(to_stdfs_path(path)) { ec.clear(); }
 
+            // RtlGetLastNtStatus is exported by ntdll.dll but not declared in the SDK headers
+            using RtlGetLastNtStatusFn = LONG(NTAPI*)();
+            static RtlGetLastNtStatusFn get_rtl_get_last_nt_status()
+            {
+                static const auto fn = reinterpret_cast<RtlGetLastNtStatusFn>(
+                    reinterpret_cast<void*>(::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "RtlGetLastNtStatus")));
+                return fn;
+            }
+
             Optional<bool> lock_attempt(DiagnosticContext& context)
             {
                 Checks::check_exit(VCPKG_LINE_INFO, handle == INVALID_HANDLE_VALUE);
+                // Resolved before CreateFileW, so that resolving it can't change the last NT status
+                const auto rtl_get_last_nt_status = get_rtl_get_last_nt_status();
                 handle = CreateFileW(native.c_str(),
                                      FILE_GENERIC_READ | DELETE,
                                      0 /* no sharing */,
@@ -4173,6 +4410,16 @@ namespace vcpkg
 
                 const auto err = GetLastError();
                 if (err == ERROR_SHARING_VIOLATION)
+                {
+                    return false;
+                }
+
+                // The previous holder closed its handle, but the file system hasn't deleted the file yet
+                // (FILE_FLAG_DELETE_ON_CLOSE). CreateFileW reports STATUS_DELETE_PENDING as ERROR_ACCESS_DENIED,
+                // locally and over SMB. That is contention as well; a missing permission is still an error.
+                constexpr LONG status_delete_pending = static_cast<LONG>(0xC0000056L);
+                if (err == ERROR_ACCESS_DENIED && rtl_get_last_nt_status &&
+                    rtl_get_last_nt_status() == status_delete_pending)
                 {
                     return false;
                 }
@@ -4198,13 +4445,37 @@ namespace vcpkg
             PosixFd fd;
             Path p;
             bool locked = false;
-            ExclusiveFileLock(const Path& path, std::error_code& ec)
-                : fd(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH, ec), p(path)
-            {
-            }
+            ExclusiveFileLock(const Path& path, std::error_code& ec) : p(path) { ec.clear(); }
 
+            // The file is opened for each attempt and closed again if the attempt fails. On a network share, Windows
+            // takes the lock by opening the file without sharing it. That fails while any other client has the file
+            // open, so an instance that waits for the lock must not keep the file open. Conversely, while Windows
+            // holds the lock, the Linux CIFS client fails to open the file with EBUSY.
             Optional<bool> lock_attempt(DiagnosticContext& context)
             {
+                // Like other files, the lock file is created with the permissions that the umask allows, so that
+                // other users can use the lock in a directory that is shared with them, such as a binary cache.
+                constexpr mode_t mode = S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH;
+                std::error_code ec;
+                fd = PosixFd(p.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, mode, ec);
+                if (ec == std::errc::permission_denied)
+                {
+                    // e.g. another user created the lock file before its permissions allowed others to write it.
+                    // flock() doesn't need write access.
+                    fd = PosixFd(p.c_str(), O_RDONLY | O_CLOEXEC, ec);
+                }
+
+                if (ec)
+                {
+                    if (ec == std::errc::device_or_resource_busy)
+                    {
+                        return false;
+                    }
+
+                    context.report_error(format_filesystem_call_error(ec, "take_exclusive_file_lock", {p}));
+                    return nullopt;
+                }
+
                 if (fd.flock(LOCK_EX | LOCK_NB) == 0)
                 {
                     locked = true;
@@ -4212,7 +4483,9 @@ namespace vcpkg
                 }
 
                 auto err = errno;
-                if (err == EWOULDBLOCK)
+                fd.close();
+                // The Linux CIFS client reports a lock held by another client as EACCES instead of EWOULDBLOCK.
+                if (err == EWOULDBLOCK || err == EACCES)
                 {
                     return false;
                 }
@@ -4321,7 +4594,7 @@ namespace vcpkg
                                                 Append append,
                                                 std::error_code& ec) const override
         {
-            return WriteFilePointer{file_path, append, ec};
+            return WriteFilePointer{file_path, append, Overwrite::YES, ec};
         }
     };
 
@@ -4536,6 +4809,20 @@ namespace vcpkg
         {
             assign_not_supported(ec);
             return 0;
+        }
+
+        int64_t last_access_time(const Path&, std::error_code& ec) const override
+        {
+            assign_not_supported(ec);
+            return 0;
+        }
+
+        void last_access_time(const Path&, int64_t, std::error_code& ec) const override { assign_not_supported(ec); }
+
+        SpaceInfo space(const Path&, std::error_code& ec) const override
+        {
+            assign_not_supported(ec);
+            return {};
         }
 
         bool last_write_time(DiagnosticContext& context, const Path&, int64_t) const override
