@@ -658,7 +658,7 @@ namespace vcpkg
             // was started without knowing this one.
             if (const auto newer_generation = find_newer_generation())
             {
-                Debug::println("Journal generation ", m_generation, " was replaced by ", newer_generation);
+                Debug::println(fmt::format("Journal generation {} was replaced by {}", m_generation, newer_generation));
                 m_reserved_journal_file.try_close();
                 m_fs.remove(path, IgnoreErrors{});
                 enter_generation(newer_generation);
@@ -1195,7 +1195,7 @@ namespace vcpkg
             m_current_size - old_size + static_cast<int64_t>(size) > MAX_TRACKED_SIZE)
         {
             // Only a corrupt journal can list that many bytes
-            Debug::println("Ignoring archive ", abi, " of size ", size);
+            Debug::println(fmt::format("Ignoring archive {} of size {}", abi, size));
             return;
         }
 
