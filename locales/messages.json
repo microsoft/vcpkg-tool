@@ -748,6 +748,8 @@
   "ExpectedDefaultFeaturesList": "expected ',' or end of text in default features list",
   "ExpectedDependenciesList": "expected ',' or end of text in dependencies list",
   "ExpectedDigitsAfterDecimal": "Expected digits after the decimal point",
+  "ExpectedDigitsAfterMinus": "Expected digits after the minus sign",
+  "ExpectedDigitsInExponent": "Expected digits in the exponent of a number",
   "ExpectedExplicitTriplet": "expected an explicit triplet",
   "ExpectedFailSkipOrPass": "expected 'fail', 'skip', or 'pass' here",
   "ExpectedFeatureBaselineState": "expected 'fail', 'skip', 'pass', 'cascade', 'no-separate-feature-test', 'options', 'feature-fails', or 'combination-fails' here",

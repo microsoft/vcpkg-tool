@@ -12,8 +12,11 @@
 
 #include <math.h>
 
+#include <algorithm>
 #include <atomic>
 #include <type_traits>
+
+#include <fmt/compile.h>
 
 namespace vcpkg::Json
 {
@@ -729,23 +732,26 @@ namespace vcpkg::Json
                         add_error(msg::format(msgUnexpectedEOFAfterMinus));
                         return Value();
                     }
+
+                    // e.g. -.5 or -e5
+                    if (!is_ascii_digit(current))
+                    {
+                        add_error(msg::format(msgExpectedDigitsAfterMinus));
+                        return Value();
+                    }
                 }
 
                 if (current == '0')
                 {
+                    number_to_parse.push_back('0');
                     current = next();
-                    if (current == '.')
-                    {
-                        number_to_parse.append("0.");
-                        floating = true;
-                        current = next();
-                    }
-                    else if (is_ascii_digit(current))
+                    if (is_ascii_digit(current))
                     {
                         add_error(msg::format(msgUnexpectedDigitsAfterLeadingZero));
                         return Value();
                     }
-                    else
+
+                    if (current != '.' && current != 'e' && current != 'E')
                     {
                         if (negative)
                         {
@@ -757,13 +763,16 @@ namespace vcpkg::Json
                         }
                     }
                 }
-
-                while (is_ascii_digit(current))
+                else
                 {
-                    number_to_parse.push_back(static_cast<char>(current));
-                    current = next();
+                    while (is_ascii_digit(current))
+                    {
+                        number_to_parse.push_back(static_cast<char>(current));
+                        current = next();
+                    }
                 }
-                if (!floating && current == '.')
+
+                if (current == '.')
                 {
                     floating = true;
                     number_to_parse.push_back('.');
@@ -771,6 +780,28 @@ namespace vcpkg::Json
                     if (!is_ascii_digit(current))
                     {
                         add_error(msg::format(msgExpectedDigitsAfterDecimal));
+                        return Value();
+                    }
+                    while (is_ascii_digit(current))
+                    {
+                        number_to_parse.push_back(static_cast<char>(current));
+                        current = next();
+                    }
+                }
+
+                if (current == 'e' || current == 'E')
+                {
+                    floating = true;
+                    number_to_parse.push_back('e');
+                    current = next();
+                    if (current == '+' || current == '-')
+                    {
+                        number_to_parse.push_back(static_cast<char>(current));
+                        current = next();
+                    }
+                    if (!is_ascii_digit(current))
+                    {
+                        add_error(msg::format(msgExpectedDigitsInExponent));
                         return Value();
                     }
                     while (is_ascii_digit(current))
@@ -1435,8 +1466,25 @@ namespace vcpkg::Json
                         break;
                     }
                     // TODO: switch to `to_chars` once we are able to remove support for old compilers
-                    case VK::Integer: buffer.append(std::to_string(value.integer(VCPKG_LINE_INFO))); break;
-                    case VK::Number: buffer.append(std::to_string(value.number(VCPKG_LINE_INFO))); break;
+                    case VK::Integer:
+                    {
+                        fmt::format_int str(value.integer(VCPKG_LINE_INFO));
+                        buffer.append(str.data(), str.size());
+                        break;
+                    }
+                    case VK::Number:
+                    {
+                        const auto start = buffer.size();
+                        fmt::format_to(std::back_inserter(buffer), FMT_COMPILE("{}"), value.number(VCPKG_LINE_INFO));
+                        // Keep integral values like 4.0 a Number when the text is parsed again, instead of an Integer
+                        if (std::all_of(buffer.begin() + start, buffer.end(), [](char c) {
+                                return c == '-' || ParserBase::is_ascii_digit(c);
+                            }))
+                        {
+                            buffer.append(".0");
+                        }
+                        break;
+                    }
                     case VK::String:
                     {
                         append_quoted_json_string(value.string(VCPKG_LINE_INFO));
