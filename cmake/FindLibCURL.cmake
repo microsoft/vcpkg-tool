@@ -44,17 +44,26 @@ endif()
 
 if(NOT TARGET CURL::libcurl)
 include(FetchContent)
+    # We only want to download curl's headers for use with dlopen/dlsym rather than building curl.
+    # `FetchContent_MakeAvailable` only calls `add_subdirectory` if `SOURCE_SUBDIR` contains a
+    # CMakeLists.txt, so `SOURCE_SUBDIR` names a directory that curl's sources don't have.
     FetchContent_Declare(
         LibCURLHeaders
         URL "${VCPKG_LIBCURL_URL}"
         URL_HASH "SHA512=${VCPKG_LIBCURL_HASH}"
+        SOURCE_SUBDIR "vcpkg-headers-only"
     )
 
-    FetchContent_GetProperties(LibCURLHeaders)
-    # This dance is done rather than `FetchContent_MakeAvailable` because we only want to download
-    # curl's headers for use with dlopen/dlsym rather than building curl.
-    if(NOT LibCURLHeaders_POPULATED)
-        FetchContent_Populate(LibCURLHeaders)
+    if(CMAKE_VERSION VERSION_LESS "3.18")
+        # `FetchContent_MakeAvailable` ignores `SOURCE_SUBDIR` before CMake 3.18 and would add
+        # curl to the build. `FetchContent_Populate(<name>)` is deprecated since CMake 3.30
+        # (CMP0169), so it is only used here.
+        FetchContent_GetProperties(LibCURLHeaders)
+        if(NOT libcurlheaders_POPULATED)
+            FetchContent_Populate(LibCURLHeaders)
+        endif()
+    else()
+        FetchContent_MakeAvailable(LibCURLHeaders)
     endif()
 
     add_library(CURL::libcurl INTERFACE IMPORTED)

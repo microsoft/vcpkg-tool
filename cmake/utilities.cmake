@@ -2,7 +2,7 @@
 function(vcpkg_detect_compiler)
     if(NOT DEFINED CACHE{VCPKG_COMPILER})
         message(STATUS "Detecting the C++ compiler in use")
-        if(CMAKE_COMPILER_IS_GNUXX OR CMAKE_CXX_COMPILER_ID MATCHES "GNU")
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
             if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 6.0)
                 message(FATAL_ERROR [[
 The g++ version picked up is too old; please install a newer compiler such as g++-7.
