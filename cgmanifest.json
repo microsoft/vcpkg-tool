@@ -6,7 +6,7 @@
         "Type": "git",
         "git": {
           "RepositoryUrl": "https://github.com/catchorg/Catch2",
-          "CommitHash": "62fd660583d3ae7a7886930b413c3c570e89786c"
+          "CommitHash": "182c910b4b63ff587a3440e08f84f70497e49a81"
         }
       },
       "DevelopmentDependency": true,
@@ -56,9 +56,9 @@
         "Type": "other",
         "other": {
           "name": "nghttp2",
-          "version": "1.68.0",
-          "downloadUrl": "https://github.com/nghttp2/nghttp2/archive/v1.68.0.tar.gz",
-          "hash": "sha1:ef55774c8811b7eb35aa2a45389eba9a05f5bef1"
+          "version": "1.71.0",
+          "downloadUrl": "https://github.com/nghttp2/nghttp2/archive/v1.71.0.tar.gz",
+          "hash": "sha1:65e230132245d2ab2166a91815ae023539a98798"
         }
       },
       "DevelopmentDependency": false,
@@ -69,9 +69,9 @@
         "Type": "other",
         "other": {
           "name": "zlib",
-          "version": "1.3.1",
-          "downloadUrl": "https://github.com/madler/zlib/archive/v1.3.1.tar.gz",
-          "hash": "sha1:a7991aa4cf4911817f50b7d0ad4e50dcc9867041"
+          "version": "1.4",
+          "downloadUrl": "https://github.com/madler/zlib/archive/v1.4.tar.gz",
+          "hash": "sha1:4992e8d9524d0b8156f0fa96e73521fbbf2a581f"
         }
       },
       "DevelopmentDependency": false,
@@ -82,9 +82,9 @@
         "Type": "other",
         "other": {
           "name": "brotli",
-          "version": "1.2.0",
-          "downloadUrl": "https://github.com/google/brotli/archive/v1.2.0.tar.gz",
-          "hash": "sha1:fb74102a641ecce8ebcb13d2a992975a9f165de5"
+          "version": "1.2.1",
+          "downloadUrl": "https://github.com/google/brotli/archive/v1.2.1.tar.gz",
+          "hash": "sha1:b874ab0e69d1835455761147aacad2c117c9fe1a"
         }
       },
       "DevelopmentDependency": false,
@@ -95,9 +95,9 @@
         "Type": "other",
         "other": {
           "name": "curl",
-          "version": "8.18.0",
-          "downloadUrl": "https://github.com/curl/curl/archive/curl-8_18_0.tar.gz",
-          "hash": "sha1:2db03c0bd94deed3338b746e656e105b159a49bb"
+          "version": "8.23.0",
+          "downloadUrl": "https://github.com/curl/curl/archive/curl-8_23_0.tar.gz",
+          "hash": "sha1:1141fad15c5dae73e329d879fa63deeef57e22d3"
         }
       },
       "DevelopmentDependency": false,
