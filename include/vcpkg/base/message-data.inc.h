@@ -1416,6 +1416,11 @@ DECLARE_MESSAGE(FileCacheArchiveDoesNotFit,
                 "",
                 "Not storing {path} in the binary cache because it does not fit into the limits configured in "
                 "settings.json, even if all other archives were deleted.")
+DECLARE_MESSAGE(FileCacheJournalFailed,
+                (msg::path),
+                "",
+                "Failed to read or write the journal in {path}. Archives are still stored, but the size of this binary "
+                "cache will not be limited during this run.")
 DECLARE_MESSAGE(FileCacheLockFailed,
                 (msg::path),
                 "",

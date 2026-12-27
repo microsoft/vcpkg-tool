@@ -4416,8 +4416,18 @@ namespace vcpkg
             // holds the lock, the Linux CIFS client fails to open the file with EBUSY.
             Optional<bool> lock_attempt(DiagnosticContext& context)
             {
+                // Like other files, the lock file is created with the permissions that the umask allows, so that
+                // other users can use the lock in a directory that is shared with them, such as a binary cache.
+                constexpr mode_t mode = S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH;
                 std::error_code ec;
-                fd = PosixFd(p.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH, ec);
+                fd = PosixFd(p.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, mode, ec);
+                if (ec == std::errc::permission_denied)
+                {
+                    // e.g. another user created the lock file before its permissions allowed others to write it.
+                    // flock() doesn't need write access.
+                    fd = PosixFd(p.c_str(), O_RDONLY | O_CLOEXEC, ec);
+                }
+
                 if (ec)
                 {
                     if (ec == std::errc::device_or_resource_busy)

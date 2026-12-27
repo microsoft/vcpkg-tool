@@ -29,8 +29,12 @@ namespace
 
     // When a journal generation has this many files, a new generation is started
     constexpr uint64_t MAX_JOURNAL_FILES_PER_GENERATION = 1000;
-    // Journal timestamps outside of [0, 9999-12-31] are invalid; this also keeps the conversion to file times in range
-    constexpr int64_t MAX_JOURNAL_UNIX_SECONDS = 253'402'300'799;
+    // Journal timestamps outside of [0, 2262-04-11] are invalid. File times are signed 64-bit nanoseconds on POSIX, so
+    // later times can't be converted to file times.
+    constexpr int64_t MAX_JOURNAL_UNIX_SECONDS = std::numeric_limits<int64_t>::max() / 1'000'000'000 - 1;
+    // Archive sizes and the total size of the cache are at most this large (about 2.3e18 bytes, more than the maximum
+    // size limit), so that adding a size to the total can't overflow.
+    constexpr int64_t MAX_TRACKED_SIZE = int64_t{1} << 61;
 
     bool is_lower_hex(StringView text) noexcept
     {
@@ -336,7 +340,7 @@ namespace vcpkg
                                                    std::error_code& ec)
     {
         std::unique_ptr<IExclusiveFileLock> lock;
-        std::vector<Path> listed_archives;
+        Optional<std::vector<Path>> listed_archives;
         if (m_settings.deletion_enabled())
         {
             if (!m_untracked_archives_checked)
@@ -347,9 +351,17 @@ namespace vcpkg
 
             catch_up_without_lock();
             lock = take_lock(context);
+            if (lock && !sync_with_journal())
+            {
+                context.report(DiagnosticLine{DiagKind::Warning,
+                                              msg::format(msgFileCacheJournalFailed, msg::path = m_sync_root_dir)});
+                // The archives stored during this run are found as untracked archives by the next run
+                m_settings.delete_policy = FilesCacheSettings::DeletePolicy::None;
+                lock.reset();
+            }
         }
 
-        if (!lock || !sync_with_journal())
+        if (!lock)
         {
             // The size of the cache is not managed
             const bool stored = m_fs.rename_or_delete(staged_path, archive_path, ec);
@@ -361,12 +373,13 @@ namespace vcpkg
             return stored ? FilesCacheStoreResult::Stored : FilesCacheStoreResult::AlreadyPresent;
         }
 
-        if (!m_untracked_archives_checked)
+        if (auto archives = listed_archives.get())
         {
             // Once per run, so that archives which were stored without the journal (by older versions of vcpkg, by
-            // instances that couldn't take the lock or by hand) count towards the limits.
+            // instances that couldn't take the lock or by hand) count towards the limits. If the cache couldn't be
+            // listed completely, this is tried again with the next archive.
             m_untracked_archives_checked = true;
-            for (const auto& path : listed_archives)
+            for (const auto& path : *archives)
             {
                 track_if_untracked(path.stem().to_string(), path);
             }
@@ -585,9 +598,15 @@ namespace vcpkg
 
                 if (ec == std::errc::no_such_file_or_directory)
                 {
-                    // The generation was deleted because this instance didn't read the journal for a long time
+                    // The generation was deleted because this instance didn't read the journal for a long time, so a
+                    // newer one exists. If a generation points to a generation whose directory doesn't exist (e.g. it
+                    // was deleted by hand), finding the current generation would find the older one again, which
+                    // points to the missing one again; a new generation is started after it instead.
+                    const auto missing_generation = m_generation;
+                    const bool followed_redirect = m_followed_redirect;
                     m_generation = 0;
-                    if (!find_current_generation() && !start_new_generation())
+                    const bool found = find_current_generation();
+                    if ((!found || (followed_redirect && m_generation < missing_generation)) && !start_new_generation())
                     {
                         return false;
                     }
@@ -663,8 +682,8 @@ namespace vcpkg
             auto size = Strings::strto<uint64_t>(fields[1]);
             auto seconds = Strings::strto<int64_t>(fields[2]);
             // Out of range values can only come from a corrupt journal; they would overflow the computations below
-            if (size && *size.get() <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) && seconds &&
-                *seconds.get() >= 0 && *seconds.get() <= MAX_JOURNAL_UNIX_SECONDS)
+            if (size && *size.get() <= static_cast<uint64_t>(MAX_TRACKED_SIZE) && seconds && *seconds.get() >= 0 &&
+                *seconds.get() <= MAX_JOURNAL_UNIX_SECONDS)
             {
                 add_archive(fields[0], *size.get(), unix_seconds_to_file_time(*seconds.get()));
             }
@@ -675,10 +694,14 @@ namespace vcpkg
         }
     }
 
-    // Creates the directory of a new generation and returns its number, or 0 if that fails. Directories that exist,
-    // e.g. because an instance stopped while starting a generation, are skipped.
-    uint64_t FilesCacheManager::create_generation_directory()
+    // Creates the directory of a new generation after the current one and returns its number, or 0 if that fails.
+    // Directories that exist because an instance stopped while starting a generation are skipped. If a directory
+    // exists whose first journal file can be opened, the generation is in use, e.g. because the listing of the sync
+    // directory that was used to find the current generation was outdated. Its number is returned and in_use is set,
+    // so that the caller joins it instead of starting a second journal that other instances don't read.
+    uint64_t FilesCacheManager::create_generation_directory(bool& in_use)
     {
+        in_use = false;
         uint64_t generation = m_generation;
         std::error_code ec;
         do
@@ -688,7 +711,15 @@ namespace vcpkg
             {
                 return generation;
             }
-            // false without an error means the directory exists
+
+            // false without an error means the directory exists. Opening the file asks the server, unlike the
+            // directory listing, which the client may have cached.
+            std::error_code open_ec;
+            if (!ec && m_fs.open_for_read(journal_path(generation, 1), open_ec) && !open_ec)
+            {
+                in_use = true;
+                return generation;
+            }
         } while (!ec);
 
         Debug::println("Failed to create ", generation_path(generation), ": ", ec.message());
@@ -698,14 +729,31 @@ namespace vcpkg
     // Starts a new generation whose first file lists the archives found by scanning the cache
     bool FilesCacheManager::start_new_generation()
     {
-        const auto generation = create_generation_directory();
+        bool in_use;
+        const auto generation = create_generation_directory(in_use);
         if (generation == 0)
         {
             return false;
         }
 
+        if (in_use)
+        {
+            // The caller reads its journal
+            enter_generation(generation);
+            return true;
+        }
+
+        const auto archives = list_archives();
+        if (!archives)
+        {
+            // An incomplete list would not count the missing archives until they are found as untracked archives
+            m_fs.remove_all(generation_path(generation), IgnoreErrors{});
+            enter_generation(0);
+            return false;
+        }
+
         reset_state();
-        for (const auto& path : list_archives())
+        for (const auto& path : *archives.get())
         {
             uint64_t size;
             int64_t time;
@@ -735,7 +783,9 @@ namespace vcpkg
     bool FilesCacheManager::point_to_new_generation()
     {
         const auto old_generation = m_generation;
-        const auto new_generation = create_generation_directory();
+        // If the new generation is already in use, the current one points to it as well, and its first file is read
+        bool in_use;
+        const auto new_generation = create_generation_directory(in_use);
         auto reserved = std::move(m_reserved_journal_file);
         const Path reserved_path = reserved.path();
         if (new_generation != 0 && write_and_close(reserved, fmt::format(">{}\n", new_generation)))
@@ -759,7 +809,7 @@ namespace vcpkg
         reserved.try_close();
         std::error_code ec;
         m_fs.remove(reserved_path, ec);
-        if (!ec && new_generation != 0)
+        if (!ec && new_generation != 0 && !in_use)
         {
             // Nothing points to the new generation anymore
             m_fs.remove_all(generation_path(new_generation), IgnoreErrors{});
@@ -851,10 +901,19 @@ namespace vcpkg
     // Lists the completed archives in the "<root>/<abi prefix>/<abi>.zip" layout. Only these archives are managed;
     // other files, such as in-progress uploads ("<abi>.zip.<uuid>"), the sync directory or files of the user, are never
     // deleted.
-    std::vector<Path> FilesCacheManager::list_archives() const
+    // Returns nullopt if the cache can't be listed completely, e.g. because of a network error.
+    Optional<std::vector<Path>> FilesCacheManager::list_archives() const
     {
         std::vector<Path> archives;
-        for (const auto& parent_dir : m_fs.get_directories_non_recursive(m_archives_root_dir, IgnoreErrors{}))
+        std::error_code ec;
+        const auto parent_dirs = m_fs.get_directories_non_recursive(m_archives_root_dir, ec);
+        if (ec)
+        {
+            Debug::println("Failed to list ", m_archives_root_dir, ": ", ec.message());
+            return nullopt;
+        }
+
+        for (const auto& parent_dir : parent_dirs)
         {
             const auto prefix = parent_dir.filename();
             if (prefix.size() != 2 || !is_lower_hex(prefix))
@@ -862,7 +921,14 @@ namespace vcpkg
                 continue;
             }
 
-            for (auto&& path : m_fs.get_regular_files_non_recursive(parent_dir, IgnoreErrors{}))
+            auto files = m_fs.get_regular_files_non_recursive(parent_dir, ec);
+            if (ec && !is_not_found_errc(ec))
+            {
+                Debug::println("Failed to list ", parent_dir, ": ", ec.message());
+                return nullopt;
+            }
+
+            for (auto&& path : files)
             {
                 const auto abi = path.stem();
                 if (path.extension() == ".zip" && is_valid_package_abi(abi) && Strings::starts_with(abi, prefix))
@@ -978,18 +1044,23 @@ namespace vcpkg
             }
 
             const auto archive_size = static_cast<int64_t>(it->second.size);
-            if (ec)
+            if (ec && is_not_found_errc(ec))
             {
                 // The archive is already gone, e.g. it was deleted by hand. This doesn't free disk space.
                 m_pending_journal_lines += fmt::format("-{}\n", entry.abi);
             }
             else
             {
-                m_fs.remove(path, ec);
+                if (!ec)
+                {
+                    m_fs.remove(path, ec);
+                }
+
                 if (ec)
                 {
-                    // e.g. another instance is reading the archive on Windows. It still takes up space, so keep
-                    // counting it, delete the next oldest archive instead and try this one again next time.
+                    // e.g. another instance is reading the archive on Windows, or the archive can't be accessed right
+                    // now. It still takes up space, so keep counting it, delete the next oldest archive instead and try
+                    // this one again next time.
                     Debug::println("Failed to delete ", path, " from the binary cache: ", ec.message());
                     not_deleted.push_back(std::move(entry));
                     continue;
@@ -1030,8 +1101,19 @@ namespace vcpkg
     void FilesCacheManager::add_archive(std::string abi, uint64_t size, int64_t time)
     {
         // An archive can be added more than once, e.g. if it was replaced; account for it only once.
+        const auto it = m_archives.find(abi);
+        const int64_t old_size = it == m_archives.end() ? 0 : static_cast<int64_t>(it->second.size);
+        // Both summands are at most MAX_TRACKED_SIZE, so the sum doesn't overflow
+        if (size > static_cast<uint64_t>(MAX_TRACKED_SIZE) ||
+            m_current_size - old_size + static_cast<int64_t>(size) > MAX_TRACKED_SIZE)
+        {
+            // Only a corrupt journal can list that many bytes
+            Debug::println("Ignoring archive ", abi, " of size ", size);
+            return;
+        }
+
         auto& info = m_archives.emplace(abi, ArchiveInfo{0, time}).first->second;
-        m_current_size += static_cast<int64_t>(size) - static_cast<int64_t>(info.size);
+        m_current_size += static_cast<int64_t>(size) - old_size;
         info.size = size;
         info.time = std::max(info.time, time);
         m_deletion_queue.push(QueueEntry{std::move(abi), time});

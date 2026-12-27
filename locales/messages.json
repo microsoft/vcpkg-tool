@@ -844,6 +844,8 @@
   "_FieldKindDidNotHaveExpectedValue.comment": "{expected} is a list of literal kinds the user must type, separated by commas, {actual} is what the user supplied",
   "FileCacheArchiveDoesNotFit": "Not storing {path} in the binary cache because it does not fit into the limits configured in settings.json, even if all other archives were deleted.",
   "_FileCacheArchiveDoesNotFit.comment": "An example of {path} is /foo/bar.",
+  "FileCacheJournalFailed": "Failed to read or write the journal in {path}. Archives are still stored, but the size of this binary cache will not be limited during this run.",
+  "_FileCacheJournalFailed.comment": "An example of {path} is /foo/bar.",
   "FileCacheLockFailed": "Failed to take the lock {path}. Archives are still stored, but the size of this binary cache will not be limited during this run.",
   "_FileCacheLockFailed.comment": "An example of {path} is /foo/bar.",
   "FileCacheSettingsCreated": "Created {path}. The size of this binary cache is not limited. To limit it, set 'delete-policy' to '{value}' and set at least one of 'max-size-in-gb', 'max-age-in-days' or 'keep-available-in-percentage'.",

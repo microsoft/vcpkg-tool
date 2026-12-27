@@ -138,13 +138,13 @@ namespace vcpkg
         void enter_generation(uint64_t generation);
         void reset_state();
         void apply_journal_line(StringView line);
-        uint64_t create_generation_directory();
+        uint64_t create_generation_directory(bool& in_use);
         bool start_new_generation();
         bool point_to_new_generation();
         bool write_first_journal_file(uint64_t generation);
         void finish_transaction();
         bool make_space_for(uint64_t file_size);
-        std::vector<Path> list_archives() const;
+        Optional<std::vector<Path>> list_archives() const;
         bool stat_archive(const Path& path, uint64_t& size, int64_t& time) const;
         void track_if_untracked(std::string abi, const Path& path);
 

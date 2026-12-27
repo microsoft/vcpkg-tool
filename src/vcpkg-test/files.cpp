@@ -1255,6 +1255,37 @@ TEST_CASE ("exclusive file lock does not keep the file open while it waits", "[f
 }
 #endif // ^^^ __linux__
 
+#if !defined(_WIN32)
+TEST_CASE ("exclusive file lock can be shared with other users", "[files]")
+{
+    urbg_t urbg;
+    auto& fs = setup();
+    SinkBufferedDiagnosticContext context{null_sink};
+
+    // The lock file gets the permissions that the umask allows, like the other files in a shared directory
+    const auto lock_path = base_temporary_directory() / get_random_filename(urbg, "_shared_lock");
+    const auto old_umask = ::umask(S_IWOTH);
+    auto lock = fs.try_take_exclusive_file_lock(context, lock_path);
+    ::umask(old_umask);
+    REQUIRE(lock);
+    struct stat lock_stat;
+    REQUIRE(::stat(lock_path.c_str(), &lock_stat) == 0);
+    CHECK((lock_stat.st_mode & 0777) == (S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH));
+    lock.reset();
+    fs.remove(lock_path, IgnoreErrors{});
+
+    // A lock file that this user can't write, e.g. one that another user created, can still be used
+    const auto read_only_path = base_temporary_directory() / get_random_filename(urbg, "_read_only_lock");
+    fs.write_contents(read_only_path, "", VCPKG_LINE_INFO);
+    REQUIRE(::chmod(read_only_path.c_str(), S_IRUSR | S_IRGRP | S_IROTH) == 0);
+    lock = fs.try_take_exclusive_file_lock(context, read_only_path);
+    CHECK(lock);
+    CHECK(context.lines.empty());
+    lock.reset();
+    fs.remove(read_only_path, IgnoreErrors{});
+}
+#endif // ^^^ !_WIN32
+
 TEST_CASE ("LinesCollector", "[files]")
 {
     using Strings::LinesCollector;

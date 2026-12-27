@@ -607,6 +607,103 @@ TEST_CASE ("files cache manager tracks archives that are not in the journal", "[
     CHECK(first.current_size() == 2500);
 }
 
+TEST_CASE ("files cache manager ignores journal entries with values out of range", "[files-cache]")
+{
+    using std::chrono::hours;
+    TestCache cache("files-cache-journal-range");
+    cache.write_settings(R"json({"delete-policy": "OldestModificationDate", "keep-available-in-percentage": 0,
+                                 "max-size-in-gb": 0.000001, "max-age-in-days": 1})json");
+    const auto huge = cache.add_archive(make_abi(1), 10, hours(1));
+    const auto expired = cache.add_archive(make_abi(2), 10, hours(48));
+
+    const auto generation = cache.root / "sync" / "1";
+    real_filesystem.create_directories(generation, VCPKG_LINE_INFO);
+    real_filesystem.write_contents(generation / "1",
+                                   fmt::format("+{};2305843009213693953;0\n" // a size that could overflow the total
+                                               "+{};10;10000000000\n",       // a time after the year 2262
+                                               make_abi(1),
+                                               make_abi(2)),
+                                   VCPKG_LINE_INFO);
+
+    // Both are added with the values on disk as untracked archives instead
+    SinkBufferedDiagnosticContext context{null_sink};
+    FilesCacheManager manager(context, real_filesystem, cache.root);
+    CHECK(store(manager, cache, make_abi(3), 100) == FilesCacheStoreResult::Stored);
+    CHECK(exists(huge));
+    CHECK(!exists(expired));
+    CHECK(manager.current_size() == 110);
+}
+
+TEST_CASE ("files cache manager repairs a journal that points to a missing generation", "[files-cache]")
+{
+    using std::chrono::hours;
+    TestCache cache("files-cache-missing-generation");
+    cache.write_settings(size_limit_settings(1'000'000));
+    cache.add_archive(make_abi(1), 10, hours(1));
+    const auto old_generation = cache.root / "sync" / "1";
+    real_filesystem.create_directories(old_generation, VCPKG_LINE_INFO);
+    real_filesystem.write_contents(old_generation / "1", fmt::format("+{};10;0\n", make_abi(1)), VCPKG_LINE_INFO);
+    // e.g. the directory of the next generation was deleted by hand
+    real_filesystem.write_contents(old_generation / "2", ">2\n", VCPKG_LINE_INFO);
+
+    SinkBufferedDiagnosticContext context{null_sink};
+    FilesCacheManager manager(context, real_filesystem, cache.root);
+    CHECK(store(manager, cache, make_abi(2), 20) == FilesCacheStoreResult::Stored);
+    CHECK(manager.current_size() == 30);
+    const auto new_generation = cache.root / "sync" / "2";
+    CHECK(Strings::starts_with(real_filesystem.read_contents(new_generation / "1", VCPKG_LINE_INFO),
+                               fmt::format("+{};10;", make_abi(1))));
+    CHECK(Strings::starts_with(real_filesystem.read_contents(new_generation / "2", VCPKG_LINE_INFO),
+                               fmt::format("+{};20;", make_abi(2))));
+}
+
+TEST_CASE ("files cache manager joins a newer generation that is in use", "[files-cache]")
+{
+    TestCache cache("files-cache-generation-in-use");
+    cache.write_settings(size_limit_settings(1'000'000));
+
+    SinkBufferedDiagnosticContext context{null_sink};
+    FilesCacheManager manager(context, real_filesystem, cache.root);
+    CHECK(store(manager, cache, make_abi(1), 10) == FilesCacheStoreResult::Stored);
+
+    // Instances that didn't see the first generation, e.g. because of an outdated directory listing, started the
+    // second one. The first generation is full.
+    const auto old_generation = cache.root / "sync" / "1";
+    const auto other_generation = cache.root / "sync" / "2";
+    real_filesystem.create_directories(other_generation, VCPKG_LINE_INFO);
+    real_filesystem.write_contents(other_generation / "1", fmt::format("+{};40;0\n", make_abi(4)), VCPKG_LINE_INFO);
+    for (int i = 3; i <= 1000; ++i)
+    {
+        real_filesystem.write_contents(old_generation / fmt::format("{}", i), "", VCPKG_LINE_INFO);
+    }
+
+    // The first generation points to the second one instead of starting a third one
+    CHECK(store(manager, cache, make_abi(2), 20) == FilesCacheStoreResult::Stored);
+    CHECK(real_filesystem.read_contents(old_generation / "1001", VCPKG_LINE_INFO) == ">2\n");
+    CHECK(!exists(cache.root / "sync" / "3"));
+    CHECK(Strings::starts_with(real_filesystem.read_contents(other_generation / "2", VCPKG_LINE_INFO),
+                               fmt::format("+{};20;", make_abi(2))));
+    CHECK(manager.current_size() == 60);
+}
+
+TEST_CASE ("files cache manager stores without size management if the journal can't be used", "[files-cache]")
+{
+    using std::chrono::hours;
+    TestCache cache("files-cache-journal-fails");
+    cache.write_settings(size_limit_settings(1000));
+    const auto archive = cache.add_archive(make_abi(1), 1000, hours(1));
+    // A journal file that can't be read
+    real_filesystem.create_directories(cache.root / "sync" / "1" / "1", VCPKG_LINE_INFO);
+
+    SinkBufferedDiagnosticContext context{null_sink};
+    FilesCacheManager manager(context, real_filesystem, cache.root);
+    CHECK(store(manager, cache, make_abi(2), 1000, context) == FilesCacheStoreResult::Stored);
+    REQUIRE(context.lines.size() == 1);
+    CHECK(context.lines[0].kind() == DiagKind::Warning);
+    CHECK(!manager.settings().deletion_enabled());
+    CHECK(exists(archive));
+}
+
 #if defined(_WIN32)
 TEST_CASE ("files cache manager keeps counting an archive that can't be deleted", "[files-cache]")
 {
