@@ -188,7 +188,7 @@ TEST_CASE ("JSON parse floats with exponent", "[json]")
         REQUIRE_THAT(res.get()->value.number(VCPKG_LINE_INFO), Catch::WithinULP(test_case.second, 3));
     }
 
-    for (const char* invalid : {"1e", "1e+", "1E-", "1ex", "0.", "1."})
+    for (const char* invalid : {"1e", "1e+", "1E-", "1ex", "0.", "1.", "-.5", "-.5e1", "-e5", "-x"})
     {
         INFO(invalid);
         REQUIRE(!Json::parse(invalid, "test"));

@@ -732,6 +732,13 @@ namespace vcpkg::Json
                         add_error(msg::format(msgUnexpectedEOFAfterMinus));
                         return Value();
                     }
+
+                    // e.g. -.5 or -e5
+                    if (!is_ascii_digit(current))
+                    {
+                        add_error(msg::format(msgExpectedDigitsAfterMinus));
+                        return Value();
+                    }
                 }
 
                 if (current == '0')
