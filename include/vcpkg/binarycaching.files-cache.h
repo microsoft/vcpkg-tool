@@ -135,6 +135,7 @@ namespace vcpkg
         bool read_journal_file(const Path& path, std::error_code& ec);
         bool sync_with_journal();
         bool find_current_generation();
+        uint64_t find_newer_generation() const;
         void enter_generation(uint64_t generation);
         void reset_state();
         void apply_journal_line(StringView line);

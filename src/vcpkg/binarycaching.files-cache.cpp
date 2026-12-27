@@ -639,15 +639,14 @@ namespace vcpkg
 
             // Old generations are deleted when a new one is started, but files that another client has open, and so
             // the directory, can stay. Writing into such a generation would be lost, so check that no newer generation
-            // exists; the first file of the next generation is only written after this one points to it, or when it
-            // was started without knowing this one. Opening the file asks the server.
-            std::error_code next_ec;
-            if (m_fs.open_for_read(journal_path(m_generation + 1, 1), next_ec) && !next_ec)
+            // exists; the first file of a newer generation is only written after this one points to it, or when it
+            // was started without knowing this one.
+            if (const auto newer_generation = find_newer_generation())
             {
-                Debug::println("Journal generation ", m_generation, " was replaced");
+                Debug::println("Journal generation ", m_generation, " was replaced by ", newer_generation);
                 m_reserved_journal_file.try_close();
                 m_fs.remove(path, IgnoreErrors{});
-                enter_generation(m_generation + 1);
+                enter_generation(newer_generation);
                 continue;
             }
 
@@ -686,6 +685,36 @@ namespace vcpkg
 
         enter_generation(newest);
         return true;
+    }
+
+    // Returns the oldest generation after the current one that has a first journal file, or 0 if there is none.
+    // Generation numbers can have gaps, because directories of generations that were never started are skipped. The
+    // next number is checked directly, because opening a file asks the server, and the others are taken from the
+    // listing of the sync directory. That listing may be outdated, but a newer generation that this instance missed
+    // isn't new.
+    uint64_t FilesCacheManager::find_newer_generation() const
+    {
+        std::vector<uint64_t> candidates{m_generation + 1};
+        for (const auto& dir : m_fs.get_directories_non_recursive(m_sync_root_dir, IgnoreErrors{}))
+        {
+            auto generation = Strings::strto<uint64_t>(dir.filename());
+            if (generation && *generation.get() > m_generation + 1)
+            {
+                candidates.push_back(*generation.get());
+            }
+        }
+
+        std::sort(candidates.begin(), candidates.end());
+        for (const auto generation : candidates)
+        {
+            std::error_code ec;
+            if (m_fs.open_for_read(journal_path(generation, 1), ec) && !ec)
+            {
+                return generation;
+            }
+        }
+
+        return 0;
     }
 
     // The state is replaced when the first journal file of the generation is read

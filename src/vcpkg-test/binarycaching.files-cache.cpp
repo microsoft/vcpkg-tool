@@ -695,9 +695,21 @@ TEST_CASE ("files cache manager leaves a generation that was partially deleted",
     FilesCacheManager lagging(context, real_filesystem, cache.root);
     CHECK(store(lagging, cache, make_abi(1), 10) == FilesCacheStoreResult::Stored);
 
-    // Other instances moved on to the second generation and deleted the first one, except for a file that was open
+    // Other instances moved on to a newer generation and deleted the first one, except for a file that was open
     const auto old_generation = cache.root / "sync" / "1";
-    const auto new_generation = cache.root / "sync" / "2";
+    Path new_generation;
+    SECTION ("the next generation")
+    {
+        new_generation = cache.root / "sync" / "2";
+    }
+
+    SECTION ("a generation after a skipped one")
+    {
+        // the directory of a generation that was never started
+        real_filesystem.create_directories(cache.root / "sync" / "2", VCPKG_LINE_INFO);
+        new_generation = cache.root / "sync" / "3";
+    }
+
     real_filesystem.remove(old_generation / "2", VCPKG_LINE_INFO);
     real_filesystem.create_directories(new_generation, VCPKG_LINE_INFO);
     real_filesystem.write_contents(
