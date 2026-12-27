@@ -6,6 +6,9 @@ such as https://github.com/microsoft/vcpkg/pull/23757
 1. Run `$/vcpkg-init/update-scripts-sha.ps1` to update `$/vcpkg-init/vcpkg-scripts-sha.txt` and the
   default registry baseline in `$/src/vcpkg-configuration.json` to the current `master` branch SHA
   in the registry repo.
+1. Update the curl, nghttp2, zlib, brotli and zstd entries in `$/cgmanifest.json` to the versions
+  of those ports at the new baseline, which are the ones the Windows build links. The `hash` is
+  the SHA-1 of the `downloadUrl` archive.
 1. Verify that all tests etc. are passing in the vcpkg-tool repo's `main` branch, and that the
   contents therein are acceptable for release. (Steps after this will sign code there, so this
   review is responsible gating what has access to code signing.)
