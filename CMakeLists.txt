@@ -241,7 +241,7 @@ find_package(LibCURL REQUIRED)
 
 # === Target: locale-resources ===
 
-file(GLOB LOCALE_RESOURCES CMAKE_CONFIGURE_DEPENDS "locales/*.json")
+file(GLOB LOCALE_RESOURCES CONFIGURE_DEPENDS "locales/*.json")
 cmrc_add_resource_library(locale-resources ALIAS cmakerc::locales NAMESPACE cmakerc ${LOCALE_RESOURCES})
 if(VCPKG_FUZZER_INSTRUMENTATION)
     target_compile_options(locale-resources PRIVATE ${VCPKG_FUZZER_INSTRUMENTATION_COMPILE_OPTIONS})
