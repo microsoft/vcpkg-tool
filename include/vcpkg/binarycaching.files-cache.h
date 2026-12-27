@@ -142,7 +142,7 @@ namespace vcpkg
         uint64_t create_generation_directory(bool& in_use);
         bool start_new_generation();
         bool point_to_new_generation();
-        bool write_first_journal_file(uint64_t generation);
+        bool write_first_journal_file(uint64_t generation, std::error_code& ec);
         void finish_transaction();
         bool make_space_for(uint64_t file_size);
         Optional<std::vector<Path>> list_archives() const;

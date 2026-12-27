@@ -583,24 +583,39 @@ namespace vcpkg
                 return false;
             }
 
-            if (m_sequence == 0 && m_followed_redirect && m_fs.is_directory(generation_path(m_generation)))
+            if (m_sequence == 0)
             {
-                // The previous generation points to this one, but the instance that started it stopped before it
-                // wrote the first file. The current state is the state at the end of the previous generation, which
-                // is what the first file lists.
-                if (!write_first_journal_file(m_generation))
+                // The first file of a generation is always a full list of the archives, so it is never reserved like
+                // the other journal files.
+                if (m_followed_redirect)
                 {
-                    return false;
+                    // The previous generation points to this one, but the instance that started it stopped before it
+                    // wrote the first file. The current state is the state at the end of the previous generation,
+                    // which is what the first file lists. If the first file exists after all and the client's cache
+                    // is outdated, it is replaced by an equivalent one.
+                    if (write_first_journal_file(m_generation, ec))
+                    {
+                        m_followed_redirect = false;
+                        m_sequence = 1;
+                        continue;
+                    }
+
+                    if (!is_not_found_errc(ec))
+                    {
+                        return false;
+                    }
+                    // The directory of the generation doesn't exist
                 }
 
-                m_followed_redirect = false;
-                m_sequence = 1;
-                continue;
+                ec = std::make_error_code(std::errc::no_such_file_or_directory);
+            }
+            else
+            {
+                // Reserve the next journal file. The exclusive creation is checked by the server, so if it succeeds,
+                // all journal files were read.
+                m_reserved_journal_file = WriteFilePointer(path, Append::NO, Overwrite::NO, ec);
             }
 
-            // Reserve the next journal file. The exclusive creation is checked by the server, so if it succeeds, all
-            // journal files were read.
-            m_reserved_journal_file = WriteFilePointer(path, Append::NO, Overwrite::NO, ec);
             if (ec)
             {
                 if (ec == std::errc::file_exists && wait_for_stale_cache())
@@ -826,7 +841,8 @@ namespace vcpkg
             }
         }
 
-        if (!write_first_journal_file(generation))
+        std::error_code ec;
+        if (!write_first_journal_file(generation, ec))
         {
             // No instance can find the generation without its first file, so it can be deleted
             m_fs.remove_all(generation_path(generation), IgnoreErrors{});
@@ -884,7 +900,7 @@ namespace vcpkg
 
     // Writes the first journal file of a generation, which lists all archives. It is written under another name and
     // renamed into place, so that an instance that stops while writing it doesn't leave an incomplete list behind.
-    bool FilesCacheManager::write_first_journal_file(uint64_t generation)
+    bool FilesCacheManager::write_first_journal_file(uint64_t generation, std::error_code& ec)
     {
         std::string content;
         for (const auto& archive : m_archives)
@@ -898,7 +914,6 @@ namespace vcpkg
 
         const auto path = journal_path(generation, 1);
         const Path temp_path = fmt::format("{}.{}.tmp", path.native(), generate_random_UUID());
-        std::error_code ec;
         WriteFilePointer file(temp_path, Append::NO, Overwrite::NO, ec);
         if (!ec)
         {
@@ -1015,7 +1030,16 @@ namespace vcpkg
         }
 
         time = m_settings.last_time(m_fs, path, ec);
-        return !ec;
+        if (ec)
+        {
+            return false;
+        }
+
+        // Some file systems report times like 0 (1601 on Windows) or far in the future. Keep them in the range that
+        // the journal accepts; otherwise other instances would ignore the entry and journal the archive again.
+        time = (std::max)(time, unix_seconds_to_file_time(0));
+        time = (std::min)(time, unix_seconds_to_file_time(MAX_JOURNAL_UNIX_SECONDS));
+        return true;
     }
 
     // Records an archive that is in the cache but not in the journal. Must be called while holding the lock.

@@ -1144,6 +1144,30 @@ TEST_CASE ("file times", "[files]")
     CHECK_EC_ON_FILE(temp_file, ec);
 }
 
+TEST_CASE ("WriteFilePointer creates a file exclusively", "[files]")
+{
+    urbg_t urbg;
+    auto& fs = setup();
+    const auto path = base_temporary_directory() / get_random_filename(urbg, "_exclusive");
+    INFO("file is: " << path.native());
+
+    std::error_code ec;
+    {
+        WriteFilePointer file(path, Append::NO, Overwrite::NO, ec);
+        REQUIRE(!ec);
+        REQUIRE(file.write("first", 1, 5) == 5);
+    }
+
+    {
+        WriteFilePointer file(path, Append::NO, Overwrite::NO, ec);
+        CHECK(ec == std::errc::file_exists);
+        CHECK(!file);
+    }
+
+    CHECK(fs.read_contents(path, VCPKG_LINE_INFO) == "first");
+    fs.remove(path, VCPKG_LINE_INFO);
+}
+
 TEST_CASE ("file_size clears the error code on success", "[files]")
 {
     urbg_t urbg;

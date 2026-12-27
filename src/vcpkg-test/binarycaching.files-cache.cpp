@@ -634,6 +634,29 @@ TEST_CASE ("files cache manager ignores journal entries with values out of range
     CHECK(manager.current_size() == 110);
 }
 
+TEST_CASE ("files cache manager journals archive times that are out of range only once", "[files-cache]")
+{
+    TestCache cache("files-cache-old-archive-time");
+    cache.write_settings(size_limit_settings(1'000'000));
+    // An archive whose file system reports a time before 1970
+    const auto old_archive = cache.add_archive(make_abi(1), 10, std::chrono::hours(1));
+    SinkBufferedDiagnosticContext time_context{null_sink};
+    REQUIRE(real_filesystem.last_write_time(time_context, old_archive, unix_seconds_to_file_time(-315'619'200)));
+
+    SinkBufferedDiagnosticContext context{null_sink};
+    FilesCacheManager first(context, real_filesystem, cache.root);
+    CHECK(store(first, cache, make_abi(2), 20) == FilesCacheStoreResult::Stored);
+    const auto generation = cache.root / "sync" / "1";
+    CHECK(contains(real_filesystem.read_contents(generation / "1", VCPKG_LINE_INFO),
+                   fmt::format("+{};10;0\n", make_abi(1))));
+
+    // The next run reads the entry and doesn't add the archive again
+    FilesCacheManager second(context, real_filesystem, cache.root);
+    CHECK(store(second, cache, make_abi(3), 30) == FilesCacheStoreResult::Stored);
+    CHECK(second.current_size() == 60);
+    CHECK(!contains(real_filesystem.read_contents(generation / "3", VCPKG_LINE_INFO), make_abi(1)));
+}
+
 TEST_CASE ("files cache manager repairs a journal that points to a missing generation", "[files-cache]")
 {
     using std::chrono::hours;
