@@ -677,13 +677,40 @@ TEST_CASE ("files cache manager joins a newer generation that is in use", "[file
         real_filesystem.write_contents(old_generation / fmt::format("{}", i), "", VCPKG_LINE_INFO);
     }
 
-    // The first generation points to the second one instead of starting a third one
+    // The manager continues in the second generation instead of starting a third one
     CHECK(store(manager, cache, make_abi(2), 20) == FilesCacheStoreResult::Stored);
-    CHECK(real_filesystem.read_contents(old_generation / "1001", VCPKG_LINE_INFO) == ">2\n");
+    CHECK(!exists(old_generation / "1001"));
     CHECK(!exists(cache.root / "sync" / "3"));
     CHECK(Strings::starts_with(real_filesystem.read_contents(other_generation / "2", VCPKG_LINE_INFO),
                                fmt::format("+{};20;", make_abi(2))));
     CHECK(manager.current_size() == 60);
+}
+
+TEST_CASE ("files cache manager leaves a generation that was partially deleted", "[files-cache]")
+{
+    TestCache cache("files-cache-partially-deleted");
+    cache.write_settings(size_limit_settings(1'000'000));
+
+    SinkBufferedDiagnosticContext context{null_sink};
+    FilesCacheManager lagging(context, real_filesystem, cache.root);
+    CHECK(store(lagging, cache, make_abi(1), 10) == FilesCacheStoreResult::Stored);
+
+    // Other instances moved on to the second generation and deleted the first one, except for a file that was open
+    const auto old_generation = cache.root / "sync" / "1";
+    const auto new_generation = cache.root / "sync" / "2";
+    real_filesystem.remove(old_generation / "2", VCPKG_LINE_INFO);
+    real_filesystem.create_directories(new_generation, VCPKG_LINE_INFO);
+    real_filesystem.write_contents(
+        new_generation / "1", fmt::format("+{};10;0\n+{};50;0\n", make_abi(1), make_abi(5)), VCPKG_LINE_INFO);
+    real_filesystem.write_contents(new_generation / "2", fmt::format("+{};60;0\n", make_abi(6)), VCPKG_LINE_INFO);
+
+    // The lagging instance doesn't write into the deleted generation, and sees the changes of the others
+    CHECK(store(lagging, cache, make_abi(2), 20) == FilesCacheStoreResult::Stored);
+    CHECK(!exists(old_generation / "2"));
+    CHECK(!exists(old_generation / "3"));
+    CHECK(Strings::starts_with(real_filesystem.read_contents(new_generation / "3", VCPKG_LINE_INFO),
+                               fmt::format("+{};20;", make_abi(2))));
+    CHECK(lagging.current_size() == 140);
 }
 
 TEST_CASE ("files cache manager stores without size management if the journal can't be used", "[files-cache]")

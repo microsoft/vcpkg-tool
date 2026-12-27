@@ -4054,10 +4054,61 @@ namespace vcpkg
 #endif // ^^^ !_WIN32
         }
 
+#if defined(_WIN32)
+        // On Windows, file times are FILETIME values: the number of 100-nanosecond intervals since January 1, 1601
+        // (UTC). They are used directly instead of stdfs::file_time_type, whose tick size and epoch depend on the
+        // standard library (e.g. libstdc++ on MinGW uses nanoseconds).
+        static int64_t filetime_to_int64(FILETIME filetime)
+        {
+            ULARGE_INTEGER large_integer;
+            large_integer.HighPart = filetime.dwHighDateTime;
+            large_integer.LowPart = filetime.dwLowDateTime;
+            return static_cast<int64_t>(large_integer.QuadPart);
+        }
+
+        static FILETIME int64_to_filetime(int64_t value)
+        {
+            ULARGE_INTEGER large_integer;
+            large_integer.QuadPart = static_cast<uint64_t>(value);
+            FILETIME filetime;
+            filetime.dwHighDateTime = large_integer.HighPart;
+            filetime.dwLowDateTime = large_integer.LowPart;
+            return filetime;
+        }
+
+        // Opens a file or directory to read or change its times
+        static HANDLE open_for_file_times(const Path& target, DWORD desired_access, std::error_code& ec)
+        {
+            const auto wide_path = Strings::to_utf16(target.native());
+            const HANDLE handle = ::CreateFileW(wide_path.c_str(),
+                                                desired_access,
+                                                FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                                nullptr,
+                                                OPEN_EXISTING,
+                                                FILE_FLAG_BACKUP_SEMANTICS,
+                                                nullptr);
+            if (handle == INVALID_HANDLE_VALUE)
+            {
+                ec.assign(static_cast<int>(GetLastError()), std::system_category());
+            }
+            else
+            {
+                ec.clear();
+            }
+            return handle;
+        }
+#endif // ^^^ _WIN32
+
         int64_t file_time_now() const override
         {
 #if defined(_WIN32)
-            return stdfs::file_time_type::clock::now().time_since_epoch().count();
+            FILETIME now;
+#if _WIN32_WINNT >= 0x0602 // Windows 8
+            ::GetSystemTimePreciseAsFileTime(&now);
+#else
+            ::GetSystemTimeAsFileTime(&now);
+#endif
+            return filetime_to_int64(now);
 #else // ^^^ _WIN32 // !_WIN32 vvv
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
@@ -4068,8 +4119,20 @@ namespace vcpkg
         int64_t last_write_time(const Path& target, std::error_code& ec) const override
         {
 #if defined(_WIN32)
-            auto result = stdfs::last_write_time(to_stdfs_path(target), ec);
-            return result.time_since_epoch().count();
+            const HANDLE handle = open_for_file_times(target, FILE_READ_ATTRIBUTES, ec);
+            if (ec)
+            {
+                return {};
+            }
+
+            FILETIME last_write_time;
+            const bool succeeded = ::GetFileTime(handle, nullptr, nullptr, &last_write_time) != 0;
+            if (!succeeded)
+            {
+                ec.assign(static_cast<int>(GetLastError()), std::system_category());
+            }
+            ::CloseHandle(handle);
+            return succeeded ? filetime_to_int64(last_write_time) : int64_t{};
 #else // ^^^ _WIN32 // !_WIN32 vvv
             struct stat s;
             if (::lstat(target.c_str(), &s) == 0)
@@ -4086,38 +4149,6 @@ namespace vcpkg
             return {};
 #endif // ^^^ !_WIN32
         }
-
-#if defined(_WIN32)
-        // std::filesystem offers no access time API, so last_access_time() has to use FILETIME directly.
-        // FILETIME contains a 64-bit value representing the number of 100-nanosecond intervals since January 1, 1601
-        // (UTC). This is the same epoch and tick size as stdfs::file_time_type on Windows, which is used by
-        // file_time_now() and last_write_time(), so the values are converted via stdfs::file_time_type to keep them
-        // comparable.
-        static_assert(std::is_same_v<stdfs::file_time_type::period, std::ratio<1, 10'000'000>>,
-                      "FILETIME and stdfs::file_time_type must use the same tick size");
-
-        static int64_t filetime_to_int64(FILETIME filetime)
-        {
-            ULARGE_INTEGER large_integer;
-            large_integer.HighPart = filetime.dwHighDateTime;
-            large_integer.LowPart = filetime.dwLowDateTime;
-            const stdfs::file_time_type file_time{stdfs::file_time_type::duration {
-                static_cast<stdfs::file_time_type::rep>(large_integer.QuadPart)
-            }};
-            return file_time.time_since_epoch().count();
-        }
-
-        static FILETIME int64_to_filetime(int64_t value)
-        {
-            const stdfs::file_time_type file_time{stdfs::file_time_type::duration { value }};
-            ULARGE_INTEGER large_integer;
-            large_integer.QuadPart = static_cast<uint64_t>(file_time.time_since_epoch().count());
-            FILETIME filetime;
-            filetime.dwHighDateTime = large_integer.HighPart;
-            filetime.dwLowDateTime = large_integer.LowPart;
-            return filetime;
-        }
-#endif
 
         virtual int64_t last_access_time(const Path& target, std::error_code& ec) const override
         {
@@ -4220,17 +4251,23 @@ namespace vcpkg
         {
             std::error_code ec;
 #if defined(_WIN32)
-            stdfs::last_write_time(to_stdfs_path(target),
-                                   stdfs::file_time_type{stdfs::file_time_type::duration {
-                                       new_time
-                                   }},
-                                   ec);
+            const HANDLE handle = open_for_file_times(target, FILE_WRITE_ATTRIBUTES, ec);
+            if (!ec)
+            {
+                const auto new_last_write_time = int64_to_filetime(new_time);
+                if (!::SetFileTime(handle, nullptr, nullptr, &new_last_write_time))
+                {
+                    ec.assign(static_cast<int>(GetLastError()), std::system_category());
+                }
+                ::CloseHandle(handle);
+            }
+
             if (ec)
             {
                 context.report(DiagnosticLine{DiagKind::Error,
                                               target,
                                               msg::format(msgSystemApiErrorMessage,
-                                                          msg::system_api = "std::fs::last_write_time",
+                                                          msg::system_api = "SetFileTime",
                                                           msg::exit_code = ec.value(),
                                                           msg::error_msg = ec.message())});
                 return false;

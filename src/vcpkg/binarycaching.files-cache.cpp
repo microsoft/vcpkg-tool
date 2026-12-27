@@ -552,9 +552,22 @@ namespace vcpkg
             return false;
         }
 
-        // How often to retry reading a journal file that exists according to the server but not according to the
-        // client's cache; such cache entries expire after about a second.
-        int stale_cache_retries = 40;
+        // How long to retry when the client's cache of the share is outdated, e.g. a journal file exists according to
+        // the server but not according to the client. Windows caches "not found" results for 5 seconds and directory
+        // listings for 10 seconds by default.
+        const auto stale_cache_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        auto stale_cache_delay = std::chrono::milliseconds(50);
+        const auto wait_for_stale_cache = [&] {
+            if (std::chrono::steady_clock::now() >= stale_cache_deadline)
+            {
+                return false;
+            }
+            std::this_thread::sleep_for(stale_cache_delay);
+            stale_cache_delay = (std::min)(stale_cache_delay * 2, std::chrono::milliseconds(1000));
+            return true;
+        };
+        bool rediscovered = false;
+
         for (;;)
         {
             const auto path = journal_path(m_generation, m_sequence + 1);
@@ -590,14 +603,21 @@ namespace vcpkg
             m_reserved_journal_file = WriteFilePointer(path, Append::NO, Overwrite::NO, ec);
             if (ec)
             {
-                if (ec == std::errc::file_exists && stale_cache_retries-- > 0)
+                if (ec == std::errc::file_exists && wait_for_stale_cache())
                 {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
                     continue;
                 }
 
                 if (ec == std::errc::no_such_file_or_directory)
                 {
+                    if (rediscovered && !wait_for_stale_cache())
+                    {
+                        // An outdated listing keeps showing a deleted generation
+                        Debug::println("Failed to find the current journal generation in ", m_sync_root_dir);
+                        return false;
+                    }
+                    rediscovered = true;
+
                     // The generation was deleted because this instance didn't read the journal for a long time, so a
                     // newer one exists. If a generation points to a generation whose directory doesn't exist (e.g. it
                     // was deleted by hand), finding the current generation would find the older one again, which
@@ -615,6 +635,20 @@ namespace vcpkg
 
                 Debug::println("Failed to create ", path, ": ", ec.message());
                 return false;
+            }
+
+            // Old generations are deleted when a new one is started, but files that another client has open, and so
+            // the directory, can stay. Writing into such a generation would be lost, so check that no newer generation
+            // exists; the first file of the next generation is only written after this one points to it, or when it
+            // was started without knowing this one. Opening the file asks the server.
+            std::error_code next_ec;
+            if (m_fs.open_for_read(journal_path(m_generation + 1, 1), next_ec) && !next_ec)
+            {
+                Debug::println("Journal generation ", m_generation, " was replaced");
+                m_reserved_journal_file.try_close();
+                m_fs.remove(path, IgnoreErrors{});
+                enter_generation(m_generation + 1);
+                continue;
             }
 
             if (m_sequence < MAX_JOURNAL_FILES_PER_GENERATION)

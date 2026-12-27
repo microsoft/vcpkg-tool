@@ -2,16 +2,13 @@
 #include <vcpkg/base/fmt.h>
 #include <vcpkg/base/optional.h>
 
-#if defined(_WIN32)
-#include <filesystem>
-#endif // ^^^ _WIN32
-
 namespace vcpkg
 {
     int64_t to_file_time_duration(std::chrono::nanoseconds duration) noexcept
     {
 #if defined(_WIN32)
-        return std::chrono::duration_cast<std::filesystem::file_time_type::duration>(duration).count();
+        // FILETIME ticks, see Filesystem::file_time_now()
+        return std::chrono::duration_cast<std::chrono::duration<int64_t, std::ratio<1, 10'000'000>>>(duration).count();
 #else  // ^^^ _WIN32 // !_WIN32 vvv
         return duration.count();
 #endif // ^^^ !_WIN32

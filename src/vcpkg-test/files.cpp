@@ -1127,6 +1127,19 @@ TEST_CASE ("file times", "[files]")
     CHECK_EC_ON_FILE(temp_file, ec);
     REQUIRE(last_access == new_last_access);
 
+    // File times use one clock on each platform, whatever the standard library is, and convert to Unix time
+    const int64_t unix_now =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    CHECK(std::abs(file_time_to_unix_seconds(fs.file_time_now()) - unix_now) <= 5);
+    CHECK(std::abs(file_time_to_unix_seconds(last_write_new) - unix_now) <= 60);
+    CHECK(std::abs(file_time_to_unix_seconds(new_last_access) - (unix_now - 50 * 60 * 60)) <= 60);
+    const int64_t fixed_time = unix_seconds_to_file_time(1'700'000'000);
+    SinkBufferedDiagnosticContext context{null_sink};
+    REQUIRE(fs.last_write_time(context, temp_file, fixed_time));
+    CHECK(fs.last_write_time(temp_file, VCPKG_LINE_INFO) == fixed_time);
+    CHECK(file_time_to_unix_seconds(fs.last_write_time(temp_file, VCPKG_LINE_INFO)) == 1'700'000'000);
+    CHECK(file_time_to_unix_seconds(fixed_time + to_file_time_duration(std::chrono::hours(1))) == 1'700'000'000 + 3600);
+
     fs.remove(temp_file, ec);
     CHECK_EC_ON_FILE(temp_file, ec);
 }
