@@ -123,31 +123,38 @@
       }
     },
     "default-registry": {
-      "type": "object",
-      "allOf": [
+      "oneOf": [
         {
-          "properties": {
-            "kind": {
-              "type": "string",
-              "enum": [
-                "builtin",
-                "git",
-                "filesystem"
-              ]
-            },
-            "packages": false
-          }
+          "type": "null"
         },
         {
-          "oneOf": [
+          "type": "object",
+          "allOf": [
             {
-              "$ref": "#/definitions/builtin-registry"
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "builtin",
+                    "git",
+                    "filesystem"
+                  ]
+                },
+                "packages": false
+              }
             },
             {
-              "$ref": "#/definitions/git-registry"
-            },
-            {
-              "$ref": "#/definitions/filesystem-registry"
+              "oneOf": [
+                {
+                  "$ref": "#/definitions/builtin-registry"
+                },
+                {
+                  "$ref": "#/definitions/git-registry"
+                },
+                {
+                  "$ref": "#/definitions/filesystem-registry"
+                }
+              ]
             }
           ]
         }

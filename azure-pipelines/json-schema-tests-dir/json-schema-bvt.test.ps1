@@ -41,6 +41,9 @@ function GenPackageJson {
         'packages: mix array ["a*","b"]'  = GenPackageJson $true  @('a*', 'b')
         'packages: symbols ["a+"]'        = GenPackageJson $false @('a+')
         'packages: symbols ["a?"]'        = GenPackageJson $false @('a?')
+        # See src/vcpkg-test/configmetadata.cpp "null default registry"
+        'default-registry: null'          = $true, @{'default-registry' = $null }
+        'default-registry: "builtin"'     = $false, @{'default-registry' = 'builtin' }
     }
     $VcpkgJsonSchema.Port          =
     @{
